@@ -139,11 +139,22 @@ export function facadePalette(key) {
 /**
  * Builds a tiling apartment facade: one texture cell == one floor by one window bay.
  * Returns { map, emissiveMap } so windows can light up after dark.
+ *
+ * Drawn the way a typical Ankara block actually looks from the street: white
+ * PVC windows split into a fixed pane and an opening one with a transom over
+ * it, the aluminium box of a roller shutter above every window and the
+ * shutter itself left at whatever height the tenant last pulled it to, a
+ * marble sill, net curtains behind the glass, a few balconies glazed in to
+ * make another room, and the grey streaks the rain leaves under each sill.
+ *
+ * The window opening keeps exactly the proportions of the old 64 px cell —
+ * the near-field geometry in apartmentDetail.js is aligned to it.
  */
 export function facadeTexture(key = 'sand', seed = 7) {
   return memo(`facade:${key}:${seed}`, () => {
     const pal = FACADE_PALETTES[key] || FACADE_PALETTES.sand;
-    const CELL = 64;
+    const CELL = 128;
+    const K = CELL / 64;            // scale from the old layout
     const COLS = 4;
     const ROWS = 4;
     const W = CELL * COLS;
@@ -160,67 +171,164 @@ export function facadeTexture(key = 'sand', seed = 7) {
     ge.fillStyle = '#000';
     ge.fillRect(0, 0, W, H);
 
-    // subtle stucco grain
-    for (let i = 0; i < 6000; i++) {
-      g.fillStyle = `rgba(0,0,0,${rng() * 0.05})`;
-      g.fillRect(rng() * W, rng() * H, 2, 2);
+    // plaster: blotchy repaint patches, then fine grain
+    for (let i = 0; i < 40; i++) {
+      const r = 20 + rng() * 70;
+      const x = rng() * W;
+      const y = rng() * H;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      const dark = rng() > 0.5;
+      grd.addColorStop(0, dark ? 'rgba(0,0,0,0.045)' : 'rgba(255,255,255,0.05)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 26000; i++) {
+      const v = rng();
+      g.fillStyle = v > 0.5 ? `rgba(0,0,0,${(v - 0.5) * 0.09})` : `rgba(255,255,255,${v * 0.06})`;
+      g.fillRect(rng() * W, rng() * H, 1.5, 1.5);
     }
 
+    const curtainTones = ['#efe9dc', '#f3efe6', '#e7dfcf', '#ece6e0', '#ddd5c4'];
+
     for (let r = 0; r < ROWS; r++) {
+      // one floor reads as one flat, so the glazed balcony runs the row
+      const glazedRow = rng() > 0.78;
       for (let col = 0; col < COLS; col++) {
         const x = col * CELL;
         const y = r * CELL;
 
-        // floor slab band
+        // floor band: a moulded concrete ledge, lit on top, shadowed below
         g.fillStyle = pal.trim;
-        g.fillRect(x, y + CELL - 7, CELL, 7);
+        g.fillRect(x, y + CELL - 7 * K, CELL, 7 * K);
+        g.fillStyle = 'rgba(255,255,255,0.18)';
+        g.fillRect(x, y + CELL - 7 * K, CELL, 2);
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.fillRect(x, y + CELL - 1, CELL, 1);
 
-        // window opening
-        const wx = x + 12;
-        const wy = y + 10;
-        const ww = CELL - 24;
-        const wh = CELL - 26;
+        // the window opening — same place as the 64 px layout
+        const wx = x + 12 * K;
+        const wy = y + 10 * K;
+        const ww = CELL - 24 * K;
+        const wh = CELL - 26 * K;
 
-        g.fillStyle = '#6d6659';
-        g.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
+        // rain streaks from the sill down to the ledge
+        for (let k = 0; k < 4; k++) {
+          const sx = wx + rng() * ww;
+          const grd = g.createLinearGradient(0, wy + wh, 0, y + CELL - 7 * K);
+          grd.addColorStop(0, 'rgba(40,36,30,0.16)');
+          grd.addColorStop(1, 'rgba(40,36,30,0)');
+          g.fillStyle = grd;
+          g.fillRect(sx, wy + wh + 4, 2 + rng() * 4, y + CELL - 7 * K - (wy + wh + 4));
+        }
+
+        const glazed = glazedRow && (col === 1 || col === 2);
+        // plaster reveal around the opening
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+
+        // glass with the sky in it
         g.fillStyle = pal.glass;
         g.fillRect(wx, wy, ww, wh);
-
-        // sky reflection in the pane
-        const grd = g.createLinearGradient(wx, wy, wx + ww, wy + wh);
-        grd.addColorStop(0, 'rgba(190,215,240,0.42)');
-        grd.addColorStop(0.5, 'rgba(120,150,180,0.10)');
+        const grd = g.createLinearGradient(wx, wy, wx + ww * 0.6, wy + wh);
+        grd.addColorStop(0, 'rgba(200,222,245,0.50)');
+        grd.addColorStop(0.45, 'rgba(130,160,190,0.14)');
         grd.addColorStop(1, 'rgba(20,30,45,0.30)');
         g.fillStyle = grd;
         g.fillRect(wx, wy, ww, wh);
 
-        // mullion
-        g.fillStyle = 'rgba(230,228,220,0.75)';
-        g.fillRect(wx + ww / 2 - 1, wy, 2, wh);
+        // net curtains: pale, a little translucent, gathered on one side
+        const tone = curtainTones[Math.floor(rng() * curtainTones.length)];
+        const cover = 0.45 + rng() * 0.55;
+        const fromLeft = rng() > 0.5;
+        const cw = ww * cover;
+        const cx0 = fromLeft ? wx : wx + ww - cw;
+        g.globalAlpha = 0.55;
+        g.fillStyle = tone;
+        g.fillRect(cx0, wy + 3, cw, wh - 3);
+        g.globalAlpha = 0.18;
+        g.fillStyle = '#000';
+        for (let f = 0; f < cw; f += 6) g.fillRect(cx0 + f, wy + 3, 2, wh - 3);
+        g.globalAlpha = 1;
 
-        // balcony rail on some bays
-        if (rng() > 0.55) {
-          g.fillStyle = 'rgba(60,62,64,0.75)';
-          g.fillRect(x + 6, y + CELL - 20, CELL - 12, 3);
-          for (let b = 0; b < 7; b++) {
-            g.fillRect(x + 7 + b * ((CELL - 14) / 7), y + CELL - 20, 1.5, 13);
+        // roller shutter, pulled down to wherever it was left
+        const drop = rng() < 0.55 ? rng() * rng() * 0.9 : 0;
+        if (drop > 0.04) {
+          const sh = wh * drop;
+          g.fillStyle = rng() > 0.4 ? '#e9e6de' : '#c9bea8';
+          g.fillRect(wx, wy, ww, sh);
+          g.fillStyle = 'rgba(0,0,0,0.13)';
+          for (let sl = 4; sl < sh; sl += 5) g.fillRect(wx, wy + sl, ww, 1.2);
+          g.fillStyle = 'rgba(0,0,0,0.3)';
+          g.fillRect(wx, wy + sh - 2, ww, 2);
+        }
+
+        // white PVC frame: outer frame, a mullion, a transom over the opener
+        const fw = 5;
+        g.fillStyle = glazed ? '#b9bcbf' : '#f2f1ec';
+        g.fillRect(wx, wy, ww, fw);
+        g.fillRect(wx, wy + wh - fw, ww, fw);
+        g.fillRect(wx, wy, fw, wh);
+        g.fillRect(wx + ww - fw, wy, fw, wh);
+        const mx = wx + ww * (rng() > 0.5 ? 0.5 : 0.62);
+        g.fillRect(mx - 2, wy, 4, wh);
+        const ty = wy + wh * 0.26;
+        g.fillRect(fromLeft ? mx : wx, ty - 2, fromLeft ? wx + ww - mx : mx - wx, 4);
+        // a hint of depth: shadow inside the top and left of the frame
+        g.fillStyle = 'rgba(0,0,0,0.18)';
+        g.fillRect(wx + fw, wy + fw, ww - fw * 2, 2);
+        g.fillRect(wx + fw, wy + fw, 2, wh - fw * 2);
+
+        // shutter box above the window
+        g.fillStyle = '#e3e0d8';
+        g.fillRect(wx - 2, wy - 10, ww + 4, 9);
+        g.fillStyle = 'rgba(0,0,0,0.2)';
+        g.fillRect(wx - 2, wy - 2, ww + 4, 1.5);
+
+        // marble sill, overhanging, with its shadow
+        g.fillStyle = '#ece8df';
+        g.fillRect(wx - 6, wy + wh, ww + 12, 5);
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.fillRect(wx - 6, wy + wh + 5, ww + 12, 3);
+
+        if (glazed) {
+          // glazed-in balcony: an aluminium band across the bay at rail height
+          g.fillStyle = '#c7cacd';
+          g.fillRect(x, y + CELL - 7 * K - 26, CELL, 26);
+          g.fillStyle = 'rgba(0,0,0,0.12)';
+          for (let k = 0; k < 4; k++) g.fillRect(x + k * CELL / 4, y + CELL - 7 * K - 26, 2, 26);
+        } else if (rng() > 0.62) {
+          // open balcony rail: steel bars and a top rail
+          g.fillStyle = 'rgba(50,52,55,0.85)';
+          g.fillRect(x + 10, y + CELL - 7 * K - 28, CELL - 20, 4);
+          for (let b = 0; b < 14; b++) {
+            g.fillRect(x + 12 + b * ((CELL - 24) / 14), y + CELL - 7 * K - 28, 2, 26);
           }
         }
 
-        // an AC unit here and there
-        if (rng() > 0.82) {
-          g.fillStyle = '#d6d6d2';
-          g.fillRect(x + CELL - 16, y + CELL - 26, 10, 8);
-          g.fillStyle = 'rgba(0,0,0,0.25)';
-          g.fillRect(x + CELL - 16, y + CELL - 26, 10, 2);
+        // an AC unit or a satellite dish here and there
+        if (rng() > 0.8) {
+          g.fillStyle = '#dcdcd7';
+          g.fillRect(x + CELL - 30, y + CELL - 7 * K - 26, 22, 16);
+          g.fillStyle = 'rgba(0,0,0,0.3)';
+          g.beginPath();
+          g.arc(x + CELL - 19, y + CELL - 7 * K - 18, 5, 0, Math.PI * 2);
+          g.fill();
+        } else if (rng() > 0.9) {
+          g.fillStyle = '#e8e7e2';
+          g.beginPath();
+          g.ellipse(x + 14, y + CELL - 7 * K - 24, 9, 11, -0.3, 0, Math.PI * 2);
+          g.fill();
         }
 
-        // lit-window mask: warm interiors, a few cool fluorescent ones
+        // lit-window mask: warm interiors, a few cool ones; the curtain
+        // softens it and a lowered shutter blocks it
         if (rng() > 0.42) {
           const warm = rng() > 0.24;
           ge.fillStyle = warm ? '#ffcb75' : '#cfe6ff';
           ge.globalAlpha = 0.55 + rng() * 0.45;
-          ge.fillRect(wx, wy, ww, wh);
+          const top = wy + wh * drop;
+          ge.fillRect(wx + fw, top, ww - fw * 2, wy + wh - fw - top);
           ge.globalAlpha = 1;
         }
       }
@@ -230,6 +338,48 @@ export function facadeTexture(key = 'sand', seed = 7) {
       map: finish(c, { repeat: [1, 1] }),
       emissiveMap: finish(e, { repeat: [1, 1], srgb: true })
     };
+  });
+}
+
+/**
+ * Clay roof tiles, the half-round Turkish kind, laid in courses. One repeat
+ * is two metres along the eaves by two up the slope.
+ */
+export function roofTileTexture() {
+  return memo('roof-tiles', () => {
+    const S = 256;
+    const c = canvas(S, S);
+    const g = c.getContext('2d');
+    const rng = makeRng(808);
+    g.fillStyle = '#8f4330';
+    g.fillRect(0, 0, S, S);
+    const cols = 12;
+    const rows = 8;
+    const tw = S / cols;
+    const th = S / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let k = 0; k < cols; k++) {
+        const x = k * tw + (r % 2 ? tw / 2 : 0);
+        const y = r * th;
+        const v = 0.82 + rng() * 0.3;
+        const base = [168 * v, 82 * v, 56 * v].map((n) => Math.min(255, n | 0));
+        const grd = g.createLinearGradient(x, 0, x + tw, 0);
+        grd.addColorStop(0, `rgb(${base[0] * 0.62 | 0},${base[1] * 0.62 | 0},${base[2] * 0.62 | 0})`);
+        grd.addColorStop(0.45, `rgb(${base[0]},${base[1]},${base[2]})`);
+        grd.addColorStop(1, `rgb(${base[0] * 0.55 | 0},${base[1] * 0.55 | 0},${base[2] * 0.55 | 0})`);
+        g.fillStyle = grd;
+        for (const dx of [0, -S]) g.fillRect(x + dx + 1, y, tw - 2, th - 2);
+        // the lower lip of each course casts a shadow on the one below
+        g.fillStyle = 'rgba(0,0,0,0.35)';
+        for (const dx of [0, -S]) g.fillRect(x + dx + 1, y + th - 3, tw - 2, 3);
+        // moss and soot
+        if (rng() > 0.85) {
+          g.fillStyle = `rgba(${rng() > 0.5 ? '60,70,40' : '30,28,26'},0.25)`;
+          g.fillRect(x + rng() * tw * 0.5, y + rng() * th * 0.5, tw * 0.5, th * 0.4);
+        }
+      }
+    }
+    return finish(c, { repeat: [1, 1] });
   });
 }
 

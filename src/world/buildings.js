@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mergeByTile, instanceByTile } from './tiles.js';
-import { facadeTexture, shopTexture, roofTexture, FACADE_KEYS } from '../textures.js';
+import { facadeTexture, shopTexture, roofTexture, roofTileTexture, FACADE_KEYS } from '../textures.js';
 import { LANDMARKS, MAP, DISTRICT_GRIDS } from './mapData.js';
 import { makeRng, clamp, randRange, randPick } from '../util/math.js';
 import { QUALITY } from '../quality.js';
@@ -45,6 +45,86 @@ function balconyGeometry() {
   const geo = mergeGeometries(parts, false);
   parts.forEach((g) => g.dispose());
   return geo;
+}
+
+/**
+ * A hipped roof — the clay-tiled kind most of Ankara's older apartment
+ * blocks and nearly all its houses wear. Ridge along the longer side, the
+ * eaves hanging `over` past the walls, a soffit underneath so it is not
+ * hollow from the street. UVs run along the eaves and up the slope, one unit
+ * per two metres, for the tile texture.
+ *
+ * Built at the origin with its eaves at y = 0.
+ */
+function hipRoofGeometry(w, d, h, over = 0.5) {
+  const swap = d > w;
+  const W2 = (swap ? d : w) / 2 + over;
+  const D2 = (swap ? w : d) / 2 + over;
+  const R = Math.max(0, W2 - D2);          // half-length of the ridge
+  const slope = Math.hypot(D2, h);
+  const T = 2;                              // metres per texture repeat
+  const pos = [];
+  const uv = [];
+  const tri = (a, b, c, ua, ub, uc) => { pos.push(...a, ...b, ...c); uv.push(...ua, ...ub, ...uc); };
+  // the two long slopes, as two triangles each
+  for (const sz of [1, -1]) {
+    const e0 = [-W2, 0, sz * D2], e1 = [W2, 0, sz * D2];
+    const r0 = [-R, h, 0], r1 = [R, h, 0];
+    const u = (x) => (x * sz) / T;
+    const v1 = slope / T;
+    if (sz > 0) {
+      tri(e0, e1, r1, [u(-W2), 0], [u(W2), 0], [u(R), v1]);
+      tri(e0, r1, r0, [u(-W2), 0], [u(R), v1], [u(-R), v1]);
+    } else {
+      tri(e1, e0, r0, [u(W2), 0], [u(-W2), 0], [u(-R), v1]);
+      tri(e1, r0, r1, [u(W2), 0], [u(-R), v1], [u(R), v1]);
+    }
+  }
+  // the two hips at the ends
+  for (const sx of [1, -1]) {
+    const a = [sx * W2, 0, -sx * D2], b = [sx * W2, 0, sx * D2], c = [sx * R, h, 0];
+    tri(a, b, c, [-D2 / T, 0], [D2 / T, 0], [0, slope / T]);
+  }
+  // soffit, facing down
+  const s0 = [-W2, 0, -D2], s1 = [W2, 0, -D2], s2 = [W2, 0, D2], s3 = [-W2, 0, D2];
+  tri(s0, s1, s2, [0, 0], [0, 0], [0, 0]);
+  tri(s0, s2, s3, [0, 0], [0, 0], [0, 0]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.computeVertexNormals();
+  if (swap) geo.rotateY(Math.PI / 2);
+  return geo;
+}
+
+/**
+ * A solar water heater, the flat-roof standard across Turkey: a tilted
+ * collector panel on a steel frame with the white storage tank laid across
+ * its top edge.
+ */
+function solarHeaterGeos(x, y, z, yaw) {
+  const parts = [];
+  const add = (g, col) => parts.push(colouredGeo(g, col));
+  const panel = new THREE.BoxGeometry(2.0, 0.08, 1.25);
+  panel.rotateX(-0.6);
+  panel.translate(0, 0.55, 0);
+  add(panel, 0x1b2a44);
+  const tank = new THREE.CylinderGeometry(0.27, 0.27, 2.1, 10);
+  tank.rotateZ(Math.PI / 2);
+  tank.translate(0, 1.05, -0.62);
+  add(tank, 0xe8e8e4);
+  for (const sx of [-0.9, 0.9]) {
+    const leg = new THREE.BoxGeometry(0.05, 1.0, 0.05);
+    leg.translate(sx, 0.5, -0.55);
+    add(leg, 0x8a8d90);
+    const foot = new THREE.BoxGeometry(0.05, 0.05, 1.2);
+    foot.translate(sx, 0.03, -0.05);
+    add(foot, 0x8a8d90);
+  }
+  const m = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, y, z);
+  parts.forEach((g) => g.applyMatrix4(m));
+  return parts;
 }
 
 /**
@@ -175,6 +255,7 @@ export function buildBuildings(network, ground, colliders) {
   for (const k of FACADE_KEYS) facadeGeos[k] = [];
   const shopGeos = [];
   const roofGeos = [];
+  const tileRoofGeos = [];
   const detailGeos = [];
   const balconies = [];
 
@@ -321,14 +402,13 @@ export function buildBuildings(network, ground, colliders) {
             ...rec, geoIndex: bIdx, bucket: key
           }));
 
-          // pitched roof
+          // hipped tile roof with the eaves out past the walls
           const roofH = randRange(rng, 1.6, 2.8);
-          const roof = new THREE.CylinderGeometry(0, 1, 1, 4, 1);
-          roof.scale((w * 0.7) / Math.SQRT2 * 1.06, roofH, (depth * 0.72) / Math.SQRT2 * 1.06);
-          roof.rotateY(Math.PI / 4);
-          roof.translate(0, hh + roofH / 2, 0);
+          rng();   // was the roof colour; kept so the city layout does not move
+          const roof = hipRoofGeometry(w * 0.7, depth * 0.72, roofH, 0.55);
+          roof.translate(0, hh, 0);
           roof.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(roof, rng() > 0.4 ? 0x9a4a35 : 0x7a5647));
+          tileRoofGeos.push(roof);
 
           breakables.push({
             kind: 'bina', x: cx, y: gy, z: cz, rot,
@@ -390,6 +470,13 @@ export function buildBuildings(network, ground, colliders) {
           blockWalls.push({ ...rec, geoIndex: bIdx, bucket: key, baseY });
         }
 
+        // Roof style from its own generator, so the choice moves nothing else
+        // in the city: about half the older, lower blocks wear a hipped tile
+        // roof; the rest are flat with the usual rooftop clutter.
+        const rrng = makeRng(9173 + count * 977);
+        const tiled = floors <= 9 && rrng() < 0.55;
+        const roofBits = tiled ? [] : detailGeos;
+
         // roof slab
         const slab = new THREE.BoxGeometry(wSnap + 0.5, 0.4, dSnap + 0.5);
         slab.translate(0, baseY + bodyH + 0.2, 0);
@@ -409,7 +496,7 @@ export function buildBuildings(network, ground, colliders) {
         par[1].translate(0, topY + pH / 2, -dSnap / 2 - 0.12);
         par[2].translate(wSnap / 2 + 0.12, topY + pH / 2, 0);
         par[3].translate(-wSnap / 2 - 0.12, topY + pH / 2, 0);
-        par.forEach((g) => { g.applyMatrix4(mtx); detailGeos.push(colouredGeo(g, 0xb3aea3)); });
+        par.forEach((g) => { g.applyMatrix4(mtx); roofBits.push(colouredGeo(g, 0xb3aea3)); });
 
         // rooftop clutter: water tanks, stair head, dishes, solar panels
         const tanks = 1 + Math.floor(rng() * 3);
@@ -423,28 +510,63 @@ export function buildBuildings(network, ground, colliders) {
             randRange(rng, -dSnap / 2 + 1.5, dSnap / 2 - 1.5)
           );
           g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, rng() > 0.45 ? 0xe4e2da : 0x2f3238));
+          roofBits.push(colouredGeo(g, rng() > 0.45 ? 0xe4e2da : 0x2f3238));
         }
         {
           const sw = randRange(rng, 2.4, 3.4);
           const g = new THREE.BoxGeometry(sw, 2.4, sw);
           g.translate(randRange(rng, -2, 2), topY + 1.2, randRange(rng, -2, 2));
           g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0xbfb9ac));
+          roofBits.push(colouredGeo(g, 0xbfb9ac));
         }
         if (rng() > 0.5) {
           const g = new THREE.SphereGeometry(0.55, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2);
           g.rotateX(Math.PI * 0.85);
           g.translate(randRange(rng, -wSnap / 3, wSnap / 3), topY + 0.9, randRange(rng, -dSnap / 3, dSnap / 3));
           g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0xd8d5cc));
+          roofBits.push(colouredGeo(g, 0xd8d5cc));
         }
         if (rng() > 0.72) {
           const g = new THREE.BoxGeometry(2.6, 0.1, 1.5);
           g.rotateX(-0.35);
           g.translate(randRange(rng, -wSnap / 3, wSnap / 3), topY + 0.6, randRange(rng, -dSnap / 3, dSnap / 3));
           g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0x1d2a46));
+          roofBits.push(colouredGeo(g, 0x1d2a46));
+        }
+
+        if (tiled) {
+          const rh = Math.min(wSnap, dSnap) * 0.5 * randRange(rrng, 0.42, 0.58);
+          const roof = hipRoofGeometry(wSnap + 0.5, dSnap + 0.5, rh, 0.7);
+          roof.translate(0, topY - 0.05, 0);
+          roof.applyMatrix4(mtx);
+          tileRoofGeos.push(roof);
+          // a chimney or two poking through near the ridge
+          const nCh = 1 + Math.floor(rrng() * 2);
+          const along = wSnap >= dSnap;
+          for (let k = 0; k < nCh; k++) {
+            const t = randRange(rrng, -0.3, 0.3) * (along ? wSnap : dSnap);
+            const off = randRange(rrng, -0.8, 0.8);
+            const ch = new THREE.BoxGeometry(0.6, rh + 1.1, 0.6);
+            ch.translate(along ? t : off, topY + (rh + 1.1) / 2, along ? off : t);
+            ch.applyMatrix4(mtx);
+            detailGeos.push(colouredGeo(ch, rrng() > 0.5 ? 0x8b5b49 : 0xb9b2a4));
+            const cap = new THREE.BoxGeometry(0.8, 0.1, 0.8);
+            cap.translate(along ? t : off, topY + rh + 1.15, along ? off : t);
+            cap.applyMatrix4(mtx);
+            detailGeos.push(colouredGeo(cap, 0x6f6a62));
+          }
+        } else if (rrng() < 0.7) {
+          // solar water heaters, one or a row of them
+          const n = 1 + Math.floor(rrng() * Math.min(4, wSnap / 4));
+          const z0 = randRange(rrng, -dSnap / 2 + 2, dSnap / 2 - 2);
+          for (let k = 0; k < n; k++) {
+            const x0 = -wSnap / 2 + 2 + k * 2.6;
+            if (x0 > wSnap / 2 - 1.5) break;
+            for (const g of solarHeaterGeos(x0, topY, z0, 0)) {
+              g.applyMatrix4(mtx);
+              detailGeos.push(g);
+            }
+          }
         }
 
         // Balconies on the street side, stacked floor over floor in the same
@@ -536,6 +658,14 @@ export function buildBuildings(network, ground, colliders) {
     new THREE.MeshStandardMaterial({ map: roofTexture(), roughness: 0.95 }),
     'roofs'
   );
+  if (tileRoofGeos.length) {
+    const tex = roofTileTexture();
+    sets.tileRoofs = addMerged(
+      tileRoofGeos,
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, side: THREE.DoubleSide }),
+      'tile-roofs'
+    );
+  }
   sets.detail = addMerged(
     detailGeos,
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),

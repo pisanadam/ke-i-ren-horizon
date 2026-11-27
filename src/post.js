@@ -32,15 +32,15 @@ vec3 sanitize( vec3 c ) {
 }`;
 
 /** The brightest a pixel may be going into the blur. */
-const MAX_BLOOM = 14;
+const MAX_BLOOM = 6;
 
 const LEVELS = [
   null,
   // By day a sunlit white wall is already several times brighter than 1, so
   // the threshold sits high and only the sun, its glints and lit lamps get
   // over it. At night everything is dim and the street lamps should glow.
-  { strength: 0.25, radius: 0.3, day: 7, night: 1.4 },
-  { strength: 0.4, radius: 0.42, day: 6, night: 1.1 }
+  { strength: 0.25, radius: 0.3, day: 14, night: 1.4 },
+  { strength: 0.4, radius: 0.42, day: 12, night: 1.1 }
 ];
 
 export class PostFX {
@@ -100,7 +100,6 @@ export class PostFX {
     if (!p) return;
     try {
       if (!this.composer) this._build();
-      this.bloom.strength = p.strength;
       this.bloom.radius = p.radius;
       this._preset = p;
       this.setNight(this._night ?? 0);
@@ -116,7 +115,10 @@ export class PostFX {
     this._night = night;
     const p = this._preset;
     if (!p || !this.bloom) return;
-    this.bloom.threshold = (p.day + (p.night - p.day) * Math.min(1, Math.max(0, night)));
+    const n = Math.min(1, Math.max(0, night));
+    this.bloom.threshold = p.day + (p.night - p.day) * n;
+    // by day the glare is a hint around the sun, not a veil over the street
+    this.bloom.strength = p.strength * (0.4 + 0.6 * n);
   }
 
   render() {
