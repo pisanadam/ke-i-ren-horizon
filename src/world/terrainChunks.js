@@ -57,8 +57,18 @@ export class TerrainChunks {
     this._visible = new Set();
   }
 
-  _key(ix, iz) { return ix * 100003 + iz; }
-  _coarseKey(ix, iz) { return -(ix * 100003 + iz) - 1; }
+  /**
+   * Fine and coarse meshes of a square live in separate key spaces.
+   *
+   * They used to share one integer space, the coarse key being the negated
+   * fine one minus one — and that is exactly the fine key of the mirrored
+   * square one row over: coarse (0, 0) was fine (0, -1). Near the middle of
+   * the map, where both exist, a square's coarse mesh was taken as already
+   * built, never made, and the backdrop was still cut away under it: the
+   * ground went missing and the sky showed through as white "grass".
+   */
+  _key(ix, iz) { return `f${ix},${iz}`; }
+  _coarseKey(ix, iz) { return `c${ix},${iz}`; }
 
   /**
    * Whether a chunk is close enough to be worth meshing finely.
