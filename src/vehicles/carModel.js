@@ -907,57 +907,114 @@ export function buildCarParts(spec, quality = 'high') {
   }
 
   // ---------------------------------------------------------------- extras
+  // Anything bolted to the roof or the boot stands on the actual surface:
+  // these give the height of the skin at (x, z), from the same formulas the
+  // body and glasshouse lofts use. Fixed heights left signs and rails
+  // hovering over a domed roof and wing legs standing in the air.
+  const capTop = (w, yb, yt, n, x) => {
+    const mid = (yb + yt) / 2;
+    const half = (yt - yb) / 2;
+    const r = Math.min(1, Math.abs(x) / Math.max(1e-4, w));
+    return mid + half * Math.pow(Math.max(0, 1 - Math.pow(r, n)), 1 / n);
+  };
+  /** Height of the body shell's upper surface (bonnet, boot, wings). */
+  const bodyTopAt = (z, x = 0) => capTop(halfWidthAt(z), sillAt(z), beltAt(z), 3.5, x);
+  /** Height of the roof (glasshouse top) at (x, z). */
+  const roofTopAt = (z, x = 0) => {
+    const t = clamp((z - cabBack) / Math.max(0.001, cabLen), 0, 1);
+    if (spec.tall) {
+      const shrink = 1 - 0.10 * smoothstep(0.88, 1, t) - 0.07 * (1 - smoothstep(0, 0.12, t));
+      const top = roofY - 0.03 * (1 - Math.cos(t * Math.PI * 2)) * 0.5;
+      return capTop((W / 2) * 0.99 * shrink, beltY - 0.02, top, 3.4, x);
+    }
+    const rB = cabBack + cabLen * (spec.roofBack ?? 0.18);
+    const rF = cabFront - cabLen * (spec.roofFront ?? 0.3);
+    const up = smoothstep(cabBack, rB, z);
+    const down = 1 - smoothstep(rF, cabFront, z);
+    const span = Math.max(0.001, rF - rB);
+    const crown = 1 - 0.04 * Math.pow((2 * (z - rB)) / span - 1, 2);
+    const top = Math.max(beltY + 0.04, beltY + (roofY - beltY) * Math.min(up, down) * crown);
+    const pinch = 1 - 0.11 * (1 - smoothstep(0, 0.16, t)) - 0.13 * smoothstep(0.84, 1, t);
+    // the roof skin is pushed out by 1.2 % over the glass
+    return capTop(W * 0.468 * pinch, beltY - 0.02, top, 2.7, x) + 0.006;
+  };
+  /** Lowest roof point under a rectangle of half-size (hx, hz) centred on (0, z). */
+  const roofUnder = (z, hx, hz) => Math.min(
+    roofTopAt(z - hz, hx), roofTopAt(z + hz, hx), roofTopAt(z, hx), roofTopAt(z, 0));
+
   if (spec.bed) {
     const bedBack = tailZ + 0.06;
     const bedFront = cabBack - 0.04;
-    const bedY = beltY + 0.24;
-    paint.push(box(W * 0.98, 0.5, 0.09, 0, bedY, bedBack, 0xffffff));
+    // the walls reach down into the body wherever the boot line has dropped,
+    // instead of leaving daylight under the tailgate
+    const top = beltY + 0.49;
+    const floor = Math.min(bodyTopAt(bedBack + 0.05, W * 0.47), bodyTopAt(bedFront, W * 0.47)) - 0.04;
+    const wallH = top - floor;
+    const bedY = (top + floor) / 2;
+    paint.push(box(W * 0.98, wallH, 0.09, 0, bedY, bedBack, 0xffffff));
     for (const sx of [-1, 1]) {
-      paint.push(box(0.09, 0.5, bedFront - bedBack, sx * W * 0.485, bedY, (bedBack + bedFront) / 2, 0xffffff));
+      paint.push(box(0.09, wallH, bedFront - bedBack, sx * W * 0.485, bedY, (bedBack + bedFront) / 2, 0xffffff));
     }
     detail.push(box(W * 0.92, 0.05, bedFront - bedBack, 0, beltY + 0.01, (bedBack + bedFront) / 2, 0x3a3d42));
   }
 
   if (spec.spoiler) {
-    detail.push(roundedBlock(W * 0.84, 0.06, 0.3, 0, beltY + 0.3, tailZ + 0.3, 0x1c1e22, 3));
+    // The wing rides a fixed height above the boot lid, on two swan-neck
+    // stands that start on the lid itself.
+    const wz = tailZ + 0.3;
+    const legX = W * 0.34;
+    const wingY = bodyTopAt(wz, 0) + 0.27;
+    detail.push(roundedBlock(W * 0.84, 0.06, 0.3, 0, wingY, wz, 0x1c1e22, 3));
     for (const sx of [-1, 1]) {
-      detail.push(box(0.06, 0.28, 0.2, sx * W * 0.34, beltY + 0.16, tailZ + 0.32, 0x1c1e22));
+      const foot = bodyTopAt(wz + 0.02, legX) - 0.02;
+      const h = wingY - 0.02 - foot;
+      detail.push(box(0.04, h, 0.14, sx * legX, foot + h / 2, wz + 0.02, 0x1c1e22));
+      // end plates
+      detail.push(box(0.018, 0.14, 0.34, sx * W * 0.42, wingY + 0.02, wz - 0.01, 0x1c1e22));
     }
   }
 
   if (spec.roofRack) {
+    const railLen = cabLen * 0.76;
+    const railX = Math.min(W * 0.27, W * 0.468 * 0.8);
+    const railY = roofUnder(cabMid, railX, railLen / 2) + 0.07;
     for (const sx of [-1, 1]) {
-      detail.push(roundedBlock(0.07, 0.07, cabLen * 0.76, sx * W * 0.27, roofY + 0.07, cabMid, 0x2c3036, 3));
+      detail.push(roundedBlock(0.07, 0.07, railLen, sx * railX, railY, cabMid, 0x2c3036, 3));
+      // feet down to the roof at each end and in the middle
+      for (const fz of [-0.45, 0, 0.45]) {
+        const z = cabMid + railLen * fz;
+        const base = roofTopAt(z, railX) - 0.01;
+        const h = Math.max(0.02, railY - base);
+        detail.push(box(0.05, h, 0.08, sx * railX, base + h / 2, z, 0x2c3036));
+      }
     }
     for (const dz of [-0.28, 0.28]) {
-      detail.push(box(W * 0.58, 0.05, 0.05, 0, roofY + 0.07, cabMid + cabLen * dz, 0x2c3036));
+      detail.push(box(railX * 2 + 0.04, 0.04, 0.05, 0, railY + 0.03, cabMid + cabLen * dz, 0x2c3036));
     }
   }
 
   if (spec.taxiSign) {
-    detail.push(roundedBlock(0.74, 0.07, 0.3, 0, roofY + 0.05, cabMid + 0.1, 0x111111, 3));
-    signGeos.push(roundedBlock(0.66, 0.15, 0.24, 0, roofY + 0.14, cabMid + 0.1, 0xffd23f, 3));
+    const z = cabMid + 0.1;
+    const base = roofUnder(z, 0.3, 0.12);
+    detail.push(roundedBlock(0.74, 0.07, 0.3, 0, base + 0.03, z, 0x111111, 3));
+    signGeos.push(roundedBlock(0.66, 0.15, 0.24, 0, base + 0.12, z, 0xffd23f, 3));
   }
 
   if (spec.lightBar) {
     const z = cabMid + 0.12;
-    detail.push(roundedBlock(1.16, 0.07, 0.26, 0, roofY + 0.05, z, 0x16181c, 3));
-    signGeos.push(roundedBlock(0.5, 0.13, 0.21, -0.3, roofY + 0.13, z, 0x2a5cff, 3));
-    signGeos.push(roundedBlock(0.5, 0.13, 0.21, 0.3, roofY + 0.13, z, 0xff2a2a, 3));
+    const base = roofUnder(z, 0.5, 0.1);
+    detail.push(roundedBlock(1.16, 0.07, 0.26, 0, base + 0.03, z, 0x16181c, 3));
+    signGeos.push(roundedBlock(0.5, 0.13, 0.21, -0.3, base + 0.11, z, 0x2a5cff, 3));
+    signGeos.push(roundedBlock(0.5, 0.13, 0.21, 0.3, base + 0.11, z, 0xff2a2a, 3));
   }
 
   if (spec.acUnit) {
-    detail.push(roundedBlock(W * 0.5, 0.2, 1.1, 0, roofY + 0.1, cabBack + cabLen * 0.18, 0xd8d8d4, 3));
+    const z = cabBack + cabLen * 0.18;
+    const base = roofUnder(z, W * 0.22, 0.5);
+    detail.push(roundedBlock(W * 0.5, 0.2, 1.1, 0, base + 0.09, z, 0xd8d8d4, 3));
   }
 
-  if (spec.bullBar) {
-    const y = sillY + 0.3;
-    detail.push(roundedBlock(W * 0.84, 0.09, 0.09, 0, y, noseZ + 0.16, 0x9aa0a8, 3));
-    for (const sx of [-1, 1]) {
-      detail.push(box(0.07, 0.46, 0.08, sx * W * 0.29, y + 0.2, noseZ + 0.16, 0x9aa0a8));
-    }
-  }
-
+  // the bull bar is added after the bumper, once the nose shape is known
   // ------------------------------------------------- bumpers, trim, lights
   // Bumpers are lofted from the body silhouette, so they wrap the corners
   // instead of sitting on the nose like a bolted-on brick.
@@ -979,6 +1036,89 @@ export function buildCarParts(spec, quality = 'high') {
   detail.push(bumperLoft(noseZ - 0.12, noseZ + 0.08, bumpLo, bumpHi));
   detail.push(bumperLoft(tailZ + 0.12, tailZ - 0.08, bumpLo, bumpHi));
 
+  // ---- where the shell actually is ----------------------------------------
+  // Lamps, mirrors and handles used to be placed at fixed fractions of the
+  // width, but every body tapers differently: on one car a lamp sat inside the
+  // wing, on the next its corner hung in the air. These answer "how wide is
+  // the car at this height, here" and "how far forward is the skin at this
+  // point", straight from the same formulas the loft is built from.
+
+  /** Half-width of a superellipse ring at height `y` (0 above or below it). */
+  const halfAtY = (w, yb, yt, nTop, nBot, y) => {
+    const mid = (yb + yt) / 2;
+    const half = Math.max(1e-4, (yt - yb) / 2);
+    const d = Math.abs(y - mid) / half;
+    if (d >= 1) return 0;
+    const n = y >= mid ? nTop : nBot;
+    const sv = Math.pow(d, n / 2);
+    return w * Math.pow(Math.sqrt(1 - sv * sv), 2 / n);
+  };
+  // The loft closes with a ring 2 cm beyond each end, shrunk to 74 %, so the
+  // skin really reaches past noseZ/tailZ — the lamps have to clear that too.
+  const bodyHalf = (z, y) => {
+    if (z < tailZ - 0.02 || z > noseZ + 0.02) return 0;
+    const zz = clamp(z, tailZ, noseZ);
+    const f = 1 - 0.26 * (Math.abs(z - zz) / 0.02);
+    const yb = sillAt(zz);
+    const yt = beltAt(zz);
+    const mid = (yb + yt) / 2;
+    const half = ((yt - yb) / 2) * f;
+    return halfAtY(halfWidthAt(zz) * f, mid - half, mid + half, 3.5, 5, y);
+  };
+  const bumperHalf = (zIn, zOut, z, y) => {
+    const t = (z - zIn) / (zOut - zIn);
+    if (t < 0 || t > 1) return 0;
+    const w = halfWidthAt(z) * (1.005 - 0.30 * Math.pow(t, 3));
+    const top = lerp(bumpHi, (bumpLo + bumpHi) / 2 + 0.02, Math.pow(t, 2.4));
+    return halfAtY(w, bumpLo, top, 3, 4, y);
+  };
+  const widthAt = (z, y) => Math.max(bodyHalf(z, y),
+    bumperHalf(noseZ - 0.12, noseZ + 0.08, z, y),
+    bumperHalf(tailZ + 0.12, tailZ - 0.08, z, y));
+  /** Foremost z at which the skin reaches out to |x| at height y. */
+  const frontZ = (x, y) => {
+    const ax = Math.abs(x);
+    for (let z = noseZ + 0.08; z > noseZ - 1.4; z -= 0.004) if (widthAt(z, y) >= ax) return z;
+    return noseZ - 1.4;
+  };
+  /** The same from the back. */
+  const backZ = (x, y) => {
+    const ax = Math.abs(x);
+    for (let z = tailZ - 0.08; z < tailZ + 1.4; z += 0.004) if (widthAt(z, y) >= ax) return z;
+    return tailZ + 1.4;
+  };
+
+  /**
+   * Fits a lamp of half-width `hw` and height `h` into the nose (or tail) at
+   * height `y`, as close to `cx` as the shape allows. It is pulled inboard
+   * until its outer edge is still on the face of the car rather than round
+   * the corner, then yawed and pitched to lie along the skin, and sunk so
+   * that it stands just proud of it.
+   */
+  const fitLamp = (front, cx, hw, y, h, depth) => {
+    const zAt = (x, yy) => (front ? frontZ(x, yy) : backZ(x, yy));
+    for (let k = 0; k < 60; k++) {
+      if (Math.abs(zAt(cx, y) - zAt(cx + hw, y)) <= 0.08) break;
+      if (cx - hw > 0.05) cx -= 0.01;
+      else hw *= 0.94;
+    }
+    // the foremost skin anywhere across the lamp's height, so no part of the
+    // lens ends up behind the paint where the nose bulges below or above it
+    const zs = [zAt(cx, y), zAt(cx, y - h * 0.45), zAt(cx, y + h * 0.45)];
+    const zc = front ? Math.max(...zs) : Math.min(...zs);
+    const yaw = Math.atan2(zAt(cx - hw, y) - zAt(cx + hw, y), 2 * hw);
+    const sgn = front ? 1 : -1;
+    const pitch = clamp(Math.atan2(zAt(cx, y + h * 0.3) - zAt(cx, y - h * 0.3), h * 0.6), -0.22, 0.22);
+    return { cx, hw, zc, cz: zc - sgn * (depth / 2 - 0.022), y, yaw, pitch, front };
+  };
+  /** Moves geometry built around the origin onto a fitted lamp, on side sx. */
+  const onLamp = (geo, f, sx) => {
+    geo.rotateX(f.pitch);
+    geo.rotateY(f.yaw * sx);
+    geo.translate(sx * f.cx, f.y, f.cz);
+    return geo;
+  };
+
   // ---- grille ------------------------------------------------------------
   const sporty = !!spec.spoiler;
   const electric = !!spec.voice?.electric;
@@ -988,13 +1128,17 @@ export function buildCarParts(spec, quality = 'high') {
   if (Q.trim && !electric) {
     // slats across the opening, and a surround around it
     const bars = sporty ? 5 : 4;
+    // only as wide as the nose stays flat — further out it curves away
+    const z0 = frontZ(0, grilleY);
+    let span = W * 0.235;
+    while (span > W * 0.1 && frontZ(span, grilleY) < z0 - 0.012) span -= 0.01;
     for (let i = 0; i < bars; i++) {
       const y = grilleY - grilleH * 0.34 + (grilleH * 0.68 * i) / (bars - 1);
-      const g = box(W * 0.47, grilleH * 0.09, 0.035, 0, y, noseZ + 0.005,
+      const g = box(span * 2, grilleH * 0.09, 0.035, 0, y, z0 - 0.004,
         sporty ? 0x2b2e33 : 0xb5bac2);
       (sporty ? detail : chrome).push(g);
     }
-    chrome.push(roundedBlock(W * 0.53, grilleH * 1.16, 0.05, 0, grilleY, noseZ - 0.045,
+    chrome.push(roundedBlock(span * 2.2, grilleH * 1.16, 0.05, 0, grilleY, z0 - 0.03,
       sporty ? 0x2b2e33 : 0xbfc4cc, 3));
   }
   // lower air intake under the bumper
@@ -1008,20 +1152,38 @@ export function buildCarParts(spec, quality = 'high') {
   detail.push(box(W * 0.25, 0.11, 0.03, 0, bumpLo + 0.16, tailZ - 0.04, 0xdfe3e9));
 
   // ---- mirrors, handles, sills -------------------------------------------
+  // The mirror is mounted on the top of the door, where the glass meets the
+  // belt line, and its arm reaches out past the widest point of the door.
+  const mz = cabFront - 0.1;
+  const mt = clamp((mz - cabBack) / Math.max(0.001, cabLen), 0, 1);
+  const glassHalf = spec.tall
+    ? (W / 2) * 0.99 * (1 - 0.10 * smoothstep(0.88, 1, mt) - 0.07 * (1 - smoothstep(0, 0.12, mt)))
+    : W * 0.468 * (1 - 0.11 * (1 - smoothstep(0, 0.16, mt)) - 0.13 * smoothstep(0.84, 1, mt));
+  const doorTop = Math.max(bodyHalf(mz, beltY - 0.03), glassHalf);
+  const doorWide = Math.max(bodyHalf(mz, beltY - 0.1), doorTop);
+  const mBase = Math.min(doorTop, glassHalf) - 0.01;
+  const mHead = doorWide + 0.1;
+  const armLen = Math.max(0.04, mHead - 0.07 - mBase);
   for (const sx of [-1, 1]) {
-    detail.push(box(0.07, 0.045, 0.11, sx * W * 0.49, beltY + 0.07, cabFront - 0.1, 0x2a2d32));
-    detail.push(roundedBlock(0.16, 0.11, 0.07, sx * W * 0.56, beltY + 0.08, cabFront - 0.1, 0x2a2d32, 3));
+    // a foot on the door, and the arm out to the housing
+    detail.push(roundedBlock(0.06, 0.05, 0.13, sx * (mBase + 0.02), beltY + 0.02, mz, 0x2a2d32, 3));
+    detail.push(box(armLen, 0.035, 0.06, sx * (mBase + armLen / 2), beltY + 0.06, mz, 0x2a2d32));
+    detail.push(roundedBlock(0.16, 0.11, 0.07, sx * mHead, beltY + 0.08, mz, 0x2a2d32, 3));
     // the glass in the mirror: a real reflective face, not a black blob
-    chrome.push(box(0.115, 0.075, 0.012, sx * W * 0.56, beltY + 0.085, cabFront - 0.142, 0xdde3ea));
-    // side repeater
+    chrome.push(box(0.115, 0.075, 0.012, sx * mHead, beltY + 0.085, mz - 0.042, 0xdde3ea));
+    // side repeater, laid on the wing itself
     if (Q.trim) {
-      signGeos.push(box(0.035, 0.03, 0.10, sx * (W / 2 + 0.005), beltY - 0.04,
-        cabFront + 0.06, 0xff9a1f));
+      const rz = Math.min(cabFront + 0.06, noseZ - 0.3);
+      const ry = Math.min(beltY - 0.04, beltAt(rz) - 0.07);
+      const rx = bodyHalf(rz, ry);
+      if (rx > 0.1) signGeos.push(box(0.016, 0.028, 0.09, sx * (rx + 0.002), ry, rz, 0xff9a1f));
     }
-    chrome.push(roundedBlock(0.04, 0.05, 0.17, sx * (W / 2 - 0.01), beltY - 0.17,
-      cabMid - cabLen * 0.1, 0xb9bec6, 3));
-    chrome.push(roundedBlock(0.04, 0.05, 0.17, sx * (W / 2 - 0.01), beltY - 0.17,
-      cabMid + cabLen * 0.2, 0xb9bec6, 3));
+    for (const hz of [cabMid - cabLen * 0.1, cabMid + cabLen * 0.2]) {
+      const hx = bodyHalf(hz, beltY - 0.17);
+      if (hx > 0.1) {
+        chrome.push(roundedBlock(0.035, 0.05, 0.17, sx * (hx + 0.006), beltY - 0.17, hz, 0xb9bec6, 3));
+      }
+    }
   }
 
   // ---- exhaust -----------------------------------------------------------
@@ -1050,7 +1212,7 @@ export function buildCarParts(spec, quality = 'high') {
   if (Q.trim && !spec.tall) {
     const skirtLen = spec.wheelBase - archR * 2 + 0.04;
     for (const sx of [-1, 1]) {
-      detail.push(roundedBlock(0.05, 0.07, skirtLen, sx * (halfWidthAt(0) - 0.03),
+      detail.push(roundedBlock(0.05, 0.07, skirtLen, sx * (bodyHalf(0, sillY + 0.04) - 0.012),
         sillY + 0.01, 0, 0x16181b, 3));
     }
     if (sporty) {
@@ -1066,64 +1228,82 @@ export function buildCarParts(spec, quality = 'high') {
   // ---- lamps -------------------------------------------------------------
   // Each lamp is a dark recess with the lens set into it, so it catches a
   // shadow line instead of sitting on the paint like a sticker.
-  const hy = sillY + spec.bodyHeight * 0.58;
+  // The lamps sit where the nose is still full width: high up, a low bonnet
+  // has already curved away and would bury them.
+  const hy = Math.max(bumpHi + 0.06,
+    Math.min(sillY + spec.bodyHeight * 0.58, beltAt(noseZ - 0.12) - 0.13));
+  // Every lamp is fitted to the skin (see fitLamp): pulled in from the corner
+  // until it lies on the face of the nose, turned to follow its curve, and
+  // stood just proud of it — never hanging off the wing, never swallowed.
+  const headFit = fitLamp(true, W * 0.27, W * 0.115, hy + 0.012, 0.14, 0.10);
+  const drlFit = fitLamp(true, headFit.cx, Math.min(W * 0.10, headFit.hw * 0.9), hy - 0.075, 0.034, 0.06);
+  const indFit = fitLamp(true, W * 0.34, W * 0.0375, bumpLo + 0.13, 0.085, 0.07);
+  const tailFit = fitLamp(false, W * 0.29, W * 0.115, Math.max(bumpHi + 0.08,
+    Math.min(sillY + spec.bodyHeight * 0.6, beltAt(tailZ + 0.12) - 0.13)), 0.17, 0.10);
+  const revFit = fitLamp(false, W * 0.20, W * 0.035, tailFit.y - 0.075, 0.05, 0.03);
+  const lampW = headFit.hw * 2;
   for (const sx of [-1, 1]) {
-    // No separate housing behind the lens. The nose narrows so sharply that
-    // anything sunk in behind the lamp either pokes out through the wing or
-    // fights the lens for the same surface; the recess has to come from the
-    // lens sitting proud of a darker line, not from a box behind it.
-    // Narrow enough to stay inside the wing. Wider than the body is at this
-    // point and the paint cuts straight through the lens, leaving a torn edge
-    // where the two surfaces cross.
-    // Far enough forward that the lens face clears the nose cap: sunk level
-    // with it, a curved nose swallows all but a sliver of the lamp.
     if (Q.trim) {
       // Modern lamp: a polished reflector bowl behind a clear lens, with two
       // projector units in it. Only the projectors light up, the bowl just
       // reflects — which is what makes a lamp look like glass and metal
       // instead of a painted beige block.
-      chrome.push(roundedBlock(W * 0.23, 0.14, 0.10, sx * W * 0.27, hy + 0.012, noseZ + 0.005, 0xdfe4ea, Q.blockSeg));
+      chrome.push(onLamp(roundedBlock(lampW, 0.14, 0.10, 0, 0, 0, 0xdfe4ea, Q.blockSeg), headFit, sx));
       for (const k of [-1, 1]) {
-        const px = sx * W * 0.27 + k * W * 0.045;
+        const px = k * lampW * 0.2;
         const proj = new THREE.CylinderGeometry(0.03, 0.034, 0.03, 16);
         proj.rotateX(Math.PI / 2);
-        proj.translate(px, hy + 0.016, noseZ + 0.044);
-        headGeos.push(tint(proj, 0xfff6e4));
+        proj.translate(px, 0.004, 0.039);
+        headGeos.push(tint(onLamp(proj, headFit, sx), 0xfff6e4));
         const bezel = new THREE.TorusGeometry(0.036, 0.006, 4, 16);
-        bezel.translate(px, hy + 0.016, noseZ + 0.05);
-        detail.push(tint(bezel, 0x1a1c20));
+        bezel.translate(px, 0.004, 0.045);
+        detail.push(tint(onLamp(bezel, headFit, sx), 0x1a1c20));
       }
-    } else {
-      headGeos.push(roundedBlock(W * 0.23, 0.14, 0.10, sx * W * 0.27, hy + 0.012, noseZ + 0.005, 0xfff3d6, Q.blockSeg));
-    }
-    if (Q.trim) {
       // daytime running light, on whenever the car is
-      signGeos.push(roundedBlock(W * 0.20, 0.034, 0.06, sx * W * 0.27, hy - 0.075, noseZ + 0.005, 0xe8f2ff, 3));
+      signGeos.push(onLamp(roundedBlock(drlFit.hw * 2, 0.034, 0.06, 0, 0, 0, 0xe8f2ff, 3), drlFit, sx));
+    } else {
+      headGeos.push(onLamp(roundedBlock(lampW, 0.14, 0.10, 0, 0, 0, 0xfff3d6, Q.blockSeg), headFit, sx));
     }
     // Indicator down in the bumper corner rather than beside the lamp: up at
     // lamp height there is no room left between the lens and the wing.
-    signGeos.push(roundedBlock(W * 0.075, 0.085, 0.07, sx * W * 0.34, bumpLo + 0.13, noseZ - 0.01, 0xff9a1f, 3));
+    signGeos.push(onLamp(roundedBlock(indFit.hw * 2, 0.085, 0.07, 0, 0, 0, 0xff9a1f, 3), indFit, sx));
+    tailGeos.push(onLamp(roundedBlock(tailFit.hw * 2, 0.17, 0.10, 0, 0, 0, 0xd8241f, Q.blockSeg), tailFit, sx));
   }
-
-  const ty = sillY + spec.bodyHeight * 0.6;
-  for (const sx of [-1, 1]) {
-    tailGeos.push(roundedBlock(W * 0.23, 0.17, 0.10, sx * W * 0.29, ty, tailZ - 0.005, 0xd8241f, Q.blockSeg));
-  }
+  const ty = tailFit.y;
+  const tailBack = backZ(0, ty);
   // a light bar joining them, which is how anything modern signs its own name
   if (Q.trim && (electric || sporty)) {
-    tailGeos.push(box(W * 0.42, 0.045, 0.04, 0, ty, tailZ + 0.025, 0xd8241f));
+    const span = Math.max(0.1, tailFit.cx - tailFit.hw * 0.5);
+    tailGeos.push(box(span * 2, 0.045, 0.04, 0, ty, tailBack + 0.012, 0xd8241f));
   }
   // reversing lamps and a high-level brake light
   if (Q.trim) {
     for (const sx of [-1, 1]) {
-      signGeos.push(box(W * 0.07, 0.05, 0.03, sx * W * 0.20, ty - 0.075, tailZ + 0.02, 0xf2f6ff));
+      signGeos.push(onLamp(box(revFit.hw * 2, 0.05, 0.03, 0, 0, 0, 0xf2f6ff), revFit, sx));
     }
-    tailGeos.push(box(W * 0.30, 0.035, 0.03, 0, beltY + (spec.tall ? 0.02 : -0.02), tailZ + 0.05, 0xd8241f));
+    // high-level brake light on the boot lid, just under its top edge
+    const by = spec.tall ? beltY + 0.02 : bodyTopAt(tailZ + 0.06, W * 0.15) - 0.03;
+    tailGeos.push(box(W * 0.30, 0.035, 0.03, 0, by, backZ(W * 0.15, by) + 0.008, 0xd8241f));
+  }
+
+  if (spec.bullBar) {
+    // Bolted to the bumper: the bar sits a hand's width ahead of its face,
+    // with brackets back into it.
+    const y = sillY + 0.3;
+    const bx = W * 0.29;
+    const face = Math.max(frontZ(bx, y), frontZ(bx, bumpLo + 0.12));
+    const bz = face + 0.09;
+    detail.push(roundedBlock(W * 0.84, 0.09, 0.09, 0, y, bz, 0x9aa0a8, 3));
+    for (const sx of [-1, 1]) {
+      detail.push(box(0.07, 0.46, 0.08, sx * bx, y + 0.2, bz, 0x9aa0a8));
+      const back = frontZ(bx, y) - 0.03;
+      detail.push(box(0.05, 0.06, bz - back, sx * bx, y, (bz + back) / 2, 0x6d727a));
+    }
   }
 
   const lamps = {
-    head: [-1, 1].map((sx) => [sx * W * 0.27, hy + 0.012, noseZ + 0.09]),
-    tail: [-1, 1].map((sx) => [sx * W * 0.29, ty, tailZ - 0.07])
+    head: [-1, 1].map((sx) => [sx * headFit.cx, headFit.y, headFit.zc + 0.08]),
+    tail: [-1, 1].map((sx) => [sx * tailFit.cx, ty, tailFit.zc - 0.06])
   };
 
   // ------------------------------------------------------------- wheels
