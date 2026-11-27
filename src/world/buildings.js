@@ -462,7 +462,8 @@ export function buildBuildings(network, ground, colliders) {
         }
 
         const key = randPick(rng, FACADE_KEYS);
-        const body = wallBox(wSnap, bodyH, dSnap, TEX_W, TEX_H, rng() > 0.5 ? 0 : 0.5);
+        const bodyV = rng() > 0.5 ? 0 : 0.5;
+        const body = wallBox(wSnap, bodyH, dSnap, TEX_W, TEX_H, bodyV);
         body.translate(0, baseY, 0);
         body.applyMatrix4(mtx);
         const bIdx = track(key, facadeGeos[key], body);
@@ -569,12 +570,84 @@ export function buildBuildings(network, ground, colliders) {
           }
         }
 
+        let narrowBay = false;
+        // Çıkma: the bay that every Ankara block of a certain age pushes out
+        // over the street from the first floor up — a box of rooms hung a
+        // metre past the wall, glazed on its front, often in a second colour.
+        // Placed only where the balconies are not, decided by its own
+        // generator so nothing else in the city moves.
+        {
+          const crng = makeRng(7331 + count * 613);
+          const bays = Math.round(dSnap / BAY);
+          const wantBay = floors >= 3 && crng() < 0.72;
+          // the balcony layout, worked out exactly as the block above does it
+          const brng2 = makeRng(4049 + count * 131);
+          // on a narrow front the bay takes the middle and the balconies go
+          narrowBay = wantBay && bays >= 3 && bays <= 4;
+          const hasBalc = !narrowBay && QUALITY.balconies !== false && floors >= 3 && brng2() < 0.82;
+          const corner = bays >= 5 && QUALITY.tier !== 'mobile';
+          const balcK = hasBalc ? (corner ? [1, bays - 1] : [Math.floor(bays / 2)]) : [];
+          const hdB = dSnap / 2;
+          // balcony spans in bay units from the -z end, [a, b)
+          const taken = balcK.map((k) => [k - 1, k + 1]);
+          const free = (a, b) => taken.every(([ta, tb]) => b <= ta || a >= tb);
+          const segs = [];
+          if (!hasBalc) {
+            const n = Math.min(3, narrowBay ? bays - 2 : bays - 2);
+            if (n >= 1) segs.push([Math.floor((bays - n) / 2), Math.floor((bays - n) / 2) + n]);
+          } else if (corner) {
+            const n = Math.min(3, bays - 4);
+            const a = 2 + Math.floor((bays - 4 - n) / 2);
+            if (n >= 1 && free(a, a + n)) segs.push([a, a + n]);
+          } else if (bays >= 4) {
+            if (free(0, 1)) segs.push([0, 1]);
+            if (free(bays - 1, bays)) segs.push([bays - 1, bays]);
+          }
+          if (wantBay && segs.length) {
+            const face = side > 0 ? 3 : 2;
+            const bw = 1.1;
+            const hwB = wSnap / 2;
+            const bayKey = crng() < 0.55 ? key : randPick(crng, ['white', 'cream', 'grey', 'sand']);
+            const y0 = baseY + FLOOR;
+            const h = bodyH - FLOOR;
+            const vOff = bodyV + FLOOR / TEX_H;
+            for (const [a, b] of segs) {
+              const za = -hdB + a * BAY;
+              const zb = -hdB + b * BAY;
+              const bd = zb - za;
+              // face 2 mirrors along z, the same way the balconies do
+              const zc = face === 3 ? (za + zb) / 2 : -(za + zb) / 2;
+              const xc = face === 3 ? -hwB - bw / 2 + 0.02 : hwB + bw / 2 - 0.02;
+              const bay = wallBox(bw, h, bd, TEX_W, TEX_H, vOff);
+              bay.translate(xc, y0, zc);
+              bay.applyMatrix4(mtx);
+              facadeGeos[bayKey].push(bay);
+              // its underside and its cap
+              const under = new THREE.BoxGeometry(bw + 0.06, 0.24, bd + 0.06);
+              under.translate(xc, y0 - 0.1, zc);
+              under.applyMatrix4(mtx);
+              detailGeos.push(colouredGeo(under, 0xa59f94));
+              const cap = new THREE.BoxGeometry(bw + 0.2, 0.2, bd + 0.2);
+              cap.translate(xc, baseY + bodyH + 0.1, zc);
+              cap.applyMatrix4(mtx);
+              detailGeos.push(colouredGeo(cap, 0xb3aea3));
+              // a ledge round the bay at every floor, like the main wall's
+              for (let f = 1; f < floors - 1; f++) {
+                const led = new THREE.BoxGeometry(bw + 0.1, 0.12, bd + 0.1);
+                led.translate(xc, baseY + (f + 1) * FLOOR - 0.06, zc);
+                led.applyMatrix4(mtx);
+                detailGeos.push(colouredGeo(led, 0xc9c3b6));
+              }
+            }
+          }
+        }
+
         // Balconies on the street side, stacked floor over floor in the same
         // bays — corner pairs on a long front, one in the middle otherwise.
         // Their own generator, so adding them moves nothing else in the city.
         {
           const brng = makeRng(4049 + count * 131);
-          if (QUALITY.balconies !== false && floors >= 3 && brng() < 0.82) {
+          if (QUALITY.balconies !== false && floors >= 3 && brng() < 0.82 && !narrowBay) {
             const face = side > 0 ? 3 : 2;
             const bays = Math.round(dSnap / BAY);
             const ks = bays >= 5 && QUALITY.tier !== 'mobile' ? [1, bays - 1] : [Math.floor(bays / 2)];
@@ -613,7 +686,7 @@ export function buildBuildings(network, ground, colliders) {
         });
         ground.addPad?.(cx, cz, wSnap / 2 + (hasShops ? 0.75 : 0.4), dSnap / 2 + (hasShops ? 0.75 : 0.4), rot, gy);
         remember(cx, cz, Math.max(wSnap, dSnap) * 0.52);
-        placed.push({ x: cx, z: cz, w: wSnap, d: dSnap, h: baseY + bodyH, rot });
+        placed.push({ x: cx, z: cz, w: wSnap, d: dSnap, h: baseY + bodyH, rot, street: side > 0 ? -1 : 1 });
         count++;
         s += step;
       }
