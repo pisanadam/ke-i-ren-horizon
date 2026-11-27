@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { lerp, clamp, smoothstep } from '../util/math.js';
 import { QUALITY as TIER } from '../quality.js';
+import { addPaintFlakes, tyreMaterial, contactShadow, lampHalo } from './carLook.js';
 
 /** Clear-coated paint on the player's car, where the device can carry it. */
 const RICH_PAINT = TIER.tier !== 'mobile';
@@ -26,7 +27,7 @@ const RICH_PAINT = TIER.tier !== 'mobile';
 
 /** Detail levels: the player's car gets the dense mesh, traffic a lighter one. */
 const QUALITY = {
-  high: { rings: 58, pts: 36, cabRings: 28, cabPts: 30, wheelSeg: 32, blockSeg: 6, trim: true },
+  high: { rings: 64, pts: 40, cabRings: 30, cabPts: 32, wheelSeg: 44, blockSeg: 6, trim: true },
   low: { rings: 16, pts: 12, cabRings: 8, cabPts: 10, wheelSeg: 9, blockSeg: 2, trim: false }
 };
 
@@ -221,6 +222,13 @@ function mirrorX(geo) {
     }
     idx.needsUpdate = true;
   }
+  // Seen from the other side the tyre runs the opposite way round, so the
+  // sidewall lettering would read backwards unless the strip is flipped too.
+  const uv = out.attributes.uv;
+  if (uv) {
+    for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i));
+    uv.needsUpdate = true;
+  }
   p.needsUpdate = true;
   if (n) n.needsUpdate = true;
   return out;
@@ -242,7 +250,7 @@ function archTube(radius, tube, arc, x, y, z, colour, seg = 16) {
  * Tyre with rounded shoulders, a dished rim and spokes.
  * `rim` comes from the tuning options: spoke count, face style and colour.
  */
-function wheelGeometry(radius, width, seg, rim) {
+function wheelGeometry(radius, width, seg, rim, split = false) {
   const parts = [];
   const hw = width / 2;
   const rimR = radius * 0.62;
@@ -283,7 +291,10 @@ function wheelGeometry(radius, width, seg, rim) {
 
   const tyre = new THREE.LatheGeometry(profile, seg);
   tyre.rotateZ(Math.PI / 2);
-  parts.push(tint(tyre, 0x15171b));
+  // The detailed tyre is its own mesh: rubber wants a material of its own,
+  // with a tread and lettering on it, not the rim's polished metal.
+  const tyreGeo = tint(tyre, 0xffffff);
+  if (!split) parts.push(tyreGeo);
 
   const face = rim?.colour ?? 0xc2c7cf;
   const dish = rim?.style === 'dish';
@@ -309,7 +320,7 @@ function wheelGeometry(radius, width, seg, rim) {
     const disc = new THREE.CylinderGeometry(radius * 0.56, radius * 0.56, width * 0.09, Math.max(10, Math.round(seg * 0.6)));
     disc.rotateZ(Math.PI / 2);
     disc.translate(-width * 0.08, 0, 0);
-    parts.push(tint(disc, 0x4a4d52));
+    parts.push(tint(disc, 0x7a7d82));
     const bell = new THREE.CylinderGeometry(radius * 0.24, radius * 0.24, width * 0.34, 10);
     bell.rotateZ(Math.PI / 2);
     bell.translate(-width * 0.02, 0, 0);
@@ -329,10 +340,40 @@ function wheelGeometry(radius, width, seg, rim) {
   const thick = clamp(0.34 / Math.sqrt(spokes / 5), 0.09, 0.34);
   for (let i = 0; i < spokes; i++) {
     const a = (i / spokes) * Math.PI * 2;
+    if (seg >= 20) {
+      // A real spoke is wide at the hub, narrows outward and is set back at
+      // the rim — concave. Two tapered halves get that silhouette.
+      const tw = radius * 0.24 * Math.sqrt(5 / spokes);
+      const inner = new THREE.CylinderGeometry(tw * 0.62, tw, rimR * 0.62, 4, 1);
+      inner.rotateY(Math.PI / 4);
+      inner.scale(width * thick / tw, 1, 1);
+      inner.translate(faceX * 0.55, radius * 0.16 + rimR * 0.31, 0);
+      inner.rotateX(a);
+      parts.push(tint(inner, face));
+      const outer = new THREE.CylinderGeometry(tw * 0.5, tw * 0.62, rimR * 0.34, 4, 1);
+      outer.rotateY(Math.PI / 4);
+      outer.scale(width * thick / tw, 1, 1);
+      outer.rotateZ(0.35);          // dish: the outer half leans back in toward the barrel
+      outer.translate(faceX * 0.42, radius * 0.16 + rimR * 0.62 + rimR * 0.13, 0);
+      outer.rotateX(a);
+      parts.push(tint(outer, face));
+      continue;
+    }
     const spoke = new THREE.BoxGeometry(width * thick, radius * 0.92, radius * 0.16);
     spoke.rotateX(a);
     spoke.translate(-hw * 0.12 + (faceX - hw * 0.86) * 0.5, 0, 0);
     parts.push(tint(spoke, face));
+  }
+  // centre cap with a badge ring
+  if (seg >= 20) {
+    const cap = new THREE.CylinderGeometry(radius * 0.13, radius * 0.15, width * 0.1, 18);
+    cap.rotateZ(Math.PI / 2);
+    cap.translate(faceX * 0.66, 0, 0);
+    parts.push(tint(cap, 0x3c4046));
+    const ring = new THREE.TorusGeometry(radius * 0.135, radius * 0.012, 4, 18);
+    ring.rotateY(Math.PI / 2);
+    ring.translate(faceX * 0.66 + width * 0.05, 0, 0);
+    parts.push(tint(ring, 0xd5d9df));
   }
   // outer lip, brighter, so the rim reads as a rim and not a disc
   const lip = new THREE.TorusGeometry(rimR * 0.99, radius * 0.035, 5, seg);
@@ -342,7 +383,7 @@ function wheelGeometry(radius, width, seg, rim) {
 
   const merged = mergeGeometries(parts, false);
   parts.forEach((p) => p.dispose());
-  return merged;
+  return split ? { tyre: tyreGeo, rim: merged } : merged;
 }
 
 /**
@@ -1005,6 +1046,23 @@ export function buildCarParts(spec, quality = 'high') {
     }
   }
 
+  // ---- skirts, splitter, diffuser -------------------------------------------
+  if (Q.trim && !spec.tall) {
+    const skirtLen = spec.wheelBase - archR * 2 + 0.04;
+    for (const sx of [-1, 1]) {
+      detail.push(roundedBlock(0.05, 0.07, skirtLen, sx * (halfWidthAt(0) - 0.03),
+        sillY + 0.01, 0, 0x16181b, 3));
+    }
+    if (sporty) {
+      // carbon splitter lip under the nose, and fins in a rear diffuser
+      detail.push(roundedBlock(W * 0.82, 0.022, 0.16, 0, bumpLo - 0.015, noseZ - 0.02, 0x111214, 3));
+      detail.push(box(W * 0.62, 0.02, 0.36, 0, bumpLo - 0.02, tailZ + 0.2, 0x111214));
+      for (let i = -2; i <= 2; i++) {
+        detail.push(box(0.012, 0.09, 0.34, i * W * 0.11, bumpLo + 0.02, tailZ + 0.19, 0x15161a));
+      }
+    }
+  }
+
   // ---- lamps -------------------------------------------------------------
   // Each lamp is a dark recess with the lens set into it, so it catches a
   // shadow line instead of sitting on the paint like a sticker.
@@ -1019,7 +1077,25 @@ export function buildCarParts(spec, quality = 'high') {
     // where the two surfaces cross.
     // Far enough forward that the lens face clears the nose cap: sunk level
     // with it, a curved nose swallows all but a sliver of the lamp.
-    headGeos.push(roundedBlock(W * 0.23, 0.14, 0.10, sx * W * 0.27, hy + 0.012, noseZ + 0.005, 0xfff3d6, Q.blockSeg));
+    if (Q.trim) {
+      // Modern lamp: a polished reflector bowl behind a clear lens, with two
+      // projector units in it. Only the projectors light up, the bowl just
+      // reflects — which is what makes a lamp look like glass and metal
+      // instead of a painted beige block.
+      chrome.push(roundedBlock(W * 0.23, 0.14, 0.10, sx * W * 0.27, hy + 0.012, noseZ + 0.005, 0xdfe4ea, Q.blockSeg));
+      for (const k of [-1, 1]) {
+        const px = sx * W * 0.27 + k * W * 0.045;
+        const proj = new THREE.CylinderGeometry(0.03, 0.034, 0.03, 16);
+        proj.rotateX(Math.PI / 2);
+        proj.translate(px, hy + 0.016, noseZ + 0.044);
+        headGeos.push(tint(proj, 0xfff6e4));
+        const bezel = new THREE.TorusGeometry(0.036, 0.006, 4, 16);
+        bezel.translate(px, hy + 0.016, noseZ + 0.05);
+        detail.push(tint(bezel, 0x1a1c20));
+      }
+    } else {
+      headGeos.push(roundedBlock(W * 0.23, 0.14, 0.10, sx * W * 0.27, hy + 0.012, noseZ + 0.005, 0xfff3d6, Q.blockSeg));
+    }
     if (Q.trim) {
       // daytime running light, on whenever the car is
       signGeos.push(roundedBlock(W * 0.20, 0.034, 0.06, sx * W * 0.27, hy - 0.075, noseZ + 0.005, 0xe8f2ff, 3));
@@ -1045,9 +1121,17 @@ export function buildCarParts(spec, quality = 'high') {
     tailGeos.push(box(W * 0.30, 0.035, 0.03, 0, beltY + (spec.tall ? 0.02 : -0.02), tailZ + 0.05, 0xd8241f));
   }
 
+  const lamps = {
+    head: [-1, 1].map((sx) => [sx * W * 0.27, hy + 0.012, noseZ + 0.09]),
+    tail: [-1, 1].map((sx) => [sx * W * 0.29, ty, tailZ - 0.07])
+  };
+
   // ------------------------------------------------------------- wheels
-  const wheel = wheelGeometry(wheelR, wheelW, Q.wheelSeg, spec.rim);
+  const wsplit = wheelGeometry(wheelR, wheelW, Q.wheelSeg, spec.rim, Q.trim);
+  const wheel = Q.trim ? wsplit.rim : wsplit;
+  const tyre = Q.trim ? wsplit.tyre : null;
   const wheelL = Q.trim ? mirrorX(wheel) : null;
+  const tyreL = tyre ? mirrorX(tyre) : null;
   const caliper = Q.trim ? caliperGeometry(wheelR, wheelW, sporty ? 0xc22a24 : 0x6b7078) : null;
   const wheels = [
     { x: -track, y: wheelR, z: axleF, front: true },
@@ -1084,8 +1168,12 @@ export function buildCarParts(spec, quality = 'high') {
     tailLight: merge(tailGeos),
     wheel,
     wheelL,
+    tyre,
+    tyreL,
     caliper,
     wheels,
+    lamps,
+    track,
     spec,
     dims: { sillY, beltY, roofY }
   };
@@ -1110,7 +1198,9 @@ function assemble(spec, Q, p) {
   const copies = (arr) => arr.map((g) => g.clone());
   const wheelR = spec.wheelRadius;
 
-  const wheel = wheelGeometry(wheelR, spec.wheelWidth ?? 0.1, Q.wheelSeg, spec.rim);
+  const wsplit = wheelGeometry(wheelR, spec.wheelWidth ?? 0.1, Q.wheelSeg, spec.rim, Q.trim);
+  const wheel = Q.trim ? wsplit.rim : wsplit;
+  const tyre = Q.trim ? wsplit.tyre : null;
   return {
     paint: merge(p.paint),
     detail: merge(p.detail),
@@ -1122,6 +1212,8 @@ function assemble(spec, Q, p) {
     tailLight: merge(p.tailGeos),
     wheel,
     wheelL: Q.trim ? mirrorX(wheel) : null,
+    tyre,
+    tyreL: tyre ? mirrorX(tyre) : null,
     caliper: null,                 // a pram does not have brakes worth modelling
     wheels: p.wheels,
     spec,
@@ -1170,6 +1262,15 @@ const MATS = {
     vertexColors: true, roughness: 0.05, metalness: 0.35,
     transparent: true, opacity: 0.66, envMapIntensity: ENV * 1.1
   }),
+  // forged alloy: metal through and through, lightly brushed
+  rim: () => new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.24, metalness: 0.92, envMapIntensity: ENV * 0.95
+  }),
+  // brake calipers are painted and lacquered, so they shine but are not metal
+  caliper: () => new THREE.MeshPhysicalMaterial({
+    vertexColors: true, roughness: 0.4, metalness: 0.1,
+    clearcoat: 0.8, clearcoatRoughness: 0.08, envMapIntensity: ENV * 0.5
+  }),
   glow: () => new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, color: 0x555555 })
 };
 
@@ -1186,14 +1287,32 @@ export function createPlayerCar(spec, colourHex) {
 
   const paintMat = MATS.paint(RICH_PAINT);
   paintMat.color.setHex(colourHex);
+  const style = spec.paintStyle?.id ?? 'metalik';
   if (spec.paintStyle) {
     paintMat.roughness = spec.paintStyle.roughness;
     paintMat.metalness = spec.paintStyle.metalness;
+  }
+  if (paintMat.isMeshPhysicalMaterial) {
     // matte paint has no lacquer over it; pearl has a very deep one
-    if (paintMat.clearcoat !== undefined) {
-      paintMat.clearcoat = spec.paintStyle.id === 'mat' ? 0.12 : 1;
-      paintMat.clearcoatRoughness = spec.paintStyle.id === 'sedef' ? 0.03 : 0.055;
+    paintMat.clearcoat = style === 'mat' ? 0.1 : 1;
+    paintMat.clearcoatRoughness = style === 'sedef' ? 0.02 : style === 'mat' ? 0.6 : 0.035;
+    // Under the lacquer the basecoat is rougher than it looks: the gloss is
+    // all in the clear layer. That is what keeps the colour rich at grazing
+    // angles while the reflection on top stays sharp.
+    if (style !== 'mat') paintMat.roughness = Math.max(paintMat.roughness, 0.32);
+    if (style === 'sedef') {
+      // pearl: a thin interference film that shifts the hue with the angle
+      paintMat.iridescence = 0.4;
+      paintMat.iridescenceIOR = 1.6;
+      paintMat.iridescenceThicknessRange = [260, 420];
     }
+    paintMat.specularIntensity = 1;
+  }
+  // flakes only belong in metallic and pearl paint
+  if (style === 'metalik' || style === 'sedef') {
+    addPaintFlakes(paintMat, style === 'sedef' ? 0.18 : 0.28);
+  } else if (!spec.paintStyle && RICH_PAINT) {
+    addPaintFlakes(paintMat, 0.22);
   }
   const detailMat = MATS.detail();
   const chromeMat = MATS.chrome();
@@ -1228,20 +1347,34 @@ export function createPlayerCar(spec, colourHex) {
   if (parts.signGlow) bodyRoot.add(new THREE.Mesh(parts.signGlow, signMat));
   parts.glow?.dispose();
 
-  const wheelMat = MATS.detail();
+  // Rims are metal: polished alloy, or painted and lacquered for the dark
+  // and gold options. The tyre is rubber and has a material of its own.
+  const wheelMat = parts.tyre ? MATS.rim() : MATS.detail();
+  const tyreMat = parts.tyre ? tyreMaterial() : null;
+  const caliperMat = parts.tyre ? MATS.caliper() : detailMat;
   const wheelMeshes = parts.wheels.map((w) => {
     const holder = new THREE.Group();
     holder.position.set(w.x, w.y, w.z);
     // The rim is dished, so the two sides of the car need mirrored copies —
     // one geometry on both sides shows the back of the left-hand wheels.
-    const geo = (w.x > 0 || !parts.wheelL) ? parts.wheel : parts.wheelL;
-    const mesh = new THREE.Mesh(geo, wheelMat);
+    const left = !(w.x > 0 || !parts.wheelL);
+    const geo = left ? parts.wheelL : parts.wheel;
+    let mesh = new THREE.Mesh(geo, wheelMat);
     mesh.castShadow = true;
+    if (parts.tyre) {
+      // rim and tyre turn together, so they share a parent that spins
+      const spinner = new THREE.Group();
+      spinner.add(mesh);
+      const tyreMesh = new THREE.Mesh(left && parts.tyreL ? parts.tyreL : parts.tyre, tyreMat);
+      tyreMesh.castShadow = true;
+      spinner.add(tyreMesh);
+      mesh = spinner;
+    }
     if (w.s) mesh.scale.setScalar(w.s);
     holder.add(mesh);
     // the caliper hangs off the upright, so it stays put while the wheel turns
     if (parts.caliper) {
-      const cal = new THREE.Mesh(parts.caliper, detailMat);
+      const cal = new THREE.Mesh(parts.caliper, caliperMat);
       if (w.x < 0) cal.scale.x = -1;
       if (w.s) cal.scale.multiplyScalar(w.s);
       holder.add(cal);
@@ -1258,9 +1391,53 @@ export function createPlayerCar(spec, colourHex) {
     return holder;
   });
 
+  // ---- grounding and lamp halos --------------------------------------------
+  // Outside bodyRoot on purpose: the damage system deforms every mesh in
+  // there, and the shadow belongs to the road, not to the body on its springs.
+  if (parts.track !== undefined || spec.body === 'pram') {
+    const axles = parts.wheels.map((w) => w.z);
+    const shadow = contactShadow(spec, parts.track ?? spec.width / 2 - 0.06,
+      Math.max(...axles), Math.min(...axles));
+    group.add(shadow);
+  }
+  const halos = { head: [], tail: [] };
+  if (parts.lamps) {
+    for (const p of parts.lamps.head) {
+      const h = lampHalo(0xfff1d8, spec.width * 0.55);
+      h.position.set(p[0], p[1], p[2]);
+      bodyRoot.add(h);
+      halos.head.push(h);
+    }
+    for (const p of parts.lamps.tail) {
+      const h = lampHalo(0xff2a1c, spec.width * 0.4);
+      h.position.set(p[0], p[1], p[2]);
+      bodyRoot.add(h);
+      halos.tail.push(h);
+    }
+  }
+
   return {
     group,
     bodyRoot,
+    halos,
+    /**
+     * Drives the lamp halos: `head` and `tail` run 0–1 with the lamp output,
+     * `night` from day to full dark. In daylight a halo is nearly invisible,
+     * as it would be through a real lens.
+     */
+    setLampGlow(head, tail, night) {
+      const k = 0.18 + 0.82 * night;
+      for (const h of halos.head) {
+        h.material.opacity = head * k * 0.9;
+        h.visible = h.material.opacity > 0.01;
+        h.scale.setScalar(h.userData.size * (0.7 + 0.5 * head));
+      }
+      for (const h of halos.tail) {
+        h.material.opacity = tail * (0.35 + 0.65 * night) * 0.85;
+        h.visible = h.material.opacity > 0.01;
+        h.scale.setScalar(h.userData.size * (0.6 + 0.6 * tail));
+      }
+    },
     paintMat,
     detailMat,
     chromeMat,
@@ -1269,6 +1446,7 @@ export function createPlayerCar(spec, colourHex) {
     tailMat,
     signMat,
     wheelMat,
+    tyreMat,
     wheelMeshes,
     spec,
     setColour(hex) { paintMat.color.setHex(hex); }

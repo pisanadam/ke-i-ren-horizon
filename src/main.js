@@ -1994,6 +1994,8 @@ class Game {
     const tail = braking ? 1 : (on ? 0.55 : 0.22);
     this.playerCar.tailMat.color.setRGB(tail, tail * 0.14, tail * 0.11);
     this.playerCar.signMat.color.setScalar(lerp(0.42, 1, night));
+    this.playerCar.setLampGlow?.(on ? (main ? 1 : 0.8) : 0,
+      braking ? 1 : (on ? 0.35 : 0), night);
   }
 
   _updateSignalLenses(dt) {
