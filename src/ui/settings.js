@@ -38,10 +38,18 @@ const DEFS = [
   },
   {
     tab: 'video', key: 'reflections', label: 'Yansımalar', live: true,
-    values: [{ v: 0, t: 'Kapalı' }, { v: 1, t: 'Gökyüzü' }, { v: 2, t: 'Dinamik' }],
-    def: () => (QUALITY.tier === 'mobile' ? 1 : 2),
+    values: [{ v: 0, t: 'Kapalı' }, { v: 1, t: 'Gökyüzü' }, { v: 2, t: 'Dinamik' }, { v: 3, t: 'Keskin' }],
+    def: () => PRESET_LIVE[QUALITY.preset]?.reflections ?? (QUALITY.tier === 'mobile' ? 1 : 2),
     note: 'Boyanın ve camın neyi yansıttığı. Dinamik, çevredeki binaları da yansıtır; ' +
-      'gökyüzü çok daha ucuzdur.'
+      'gökyüzü çok daha ucuzdur. Keskin, dört kat çözünürlükte ve daha sık yakalar: ' +
+      'araç boyasında binalar net görünür, ama en pahalısıdır.'
+  },
+  {
+    tab: 'video', key: 'bloom', label: 'Işık taşması (bloom)', live: true,
+    values: [{ v: 0, t: 'Kapalı' }, { v: 1, t: 'Hafif' }, { v: 2, t: 'Güçlü' }],
+    def: () => PRESET_LIVE[QUALITY.preset]?.bloom ?? 0,
+    note: 'Farların, sokak lambalarının ve güneş parlamalarının etrafa taşan ışığı. ' +
+      'Düşük ve Orta profillerde kapalıdır.'
   },
   {
     tab: 'video', key: 'envLight', label: 'Gökyüzü aydınlatması', live: true,
@@ -210,7 +218,7 @@ export class Settings {
      */
     document.getElementById('settings-fast')?.addEventListener('click', () => {
       Object.assign(this.values, {
-        resScale: 0.75, shadows: 1, reflections: 1, viewDistance: 2,
+        resScale: 0.75, shadows: 1, reflections: 1, bloom: 0, viewDistance: 2,
         particles: 0.5, fog: 1, fpsTarget: 60, antialias: 0
       });
       this._save();
@@ -401,9 +409,11 @@ export class Settings {
     if (g.skyEnv) g.skyEnv.fogScale = v.fog;
 
     if (g.reflections) {
-      g.reflections.setMode(['kapalı', 'gökyüzü', 'dinamik'][v.reflections] ?? 'gökyüzü');
+      g.reflections.setMode(['kapalı', 'gökyüzü', 'dinamik', 'keskin'][v.reflections] ?? 'gökyüzü');
       g.reflections.setIntensity(v.envLight);
     }
+
+    g.post?.setLevel(v.bloom ?? 0);
 
     if (g.camera.far !== v.farClip) {
       g.camera.far = v.farClip;

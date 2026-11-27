@@ -45,7 +45,11 @@ export function markReflective(root, skyOnly = false) {
   });
 }
 
-export const REFLECT_MODES = ['kapalı', 'gökyüzü', 'dinamik'];
+export const REFLECT_MODES = ['kapalı', 'gökyüzü', 'dinamik', 'keskin'];
+
+/** Cube face size for the ordinary modes and for the sharp one. */
+const SIZE_NORMAL = 64;
+const SIZE_SHARP = 256;
 
 export class Reflections {
   constructor(renderer, scene) {
@@ -58,7 +62,7 @@ export class Reflections {
     // black — and there is nothing to gain from them anyway: the map is blurred
     // into a roughness chain before anything reads it, so the extra resolution
     // would be filtered straight back out.
-    this.size = 64;
+    this.size = SIZE_NORMAL;
     this.mode = mobile ? 'gökyüzü' : 'dinamik';
     this.interval = mobile ? 1.8 : 0.55;
 
@@ -111,10 +115,31 @@ export class Reflections {
       this.scene.environment = null;
       return;
     }
-    this.cubeCam.layers.set(mode === 'dinamik' ? REFLECT_LAYER : SKY_LAYER);
+    // The sharp mode grabs at four times the resolution, so a low-roughness
+    // clear coat shows the buildings as buildings rather than as smudges.
+    this._resize(mode === 'keskin' ? SIZE_SHARP : SIZE_NORMAL);
+    this.cubeCam.layers.set(mode === 'gökyüzü' ? SKY_LAYER : REFLECT_LAYER);
     this._timer = 1e9;
     this._lastHour = -99;
     if (this.target) this.scene.environment = this.target.texture;
+  }
+
+  _resize(size) {
+    if (size === this.size) return;
+    this.size = size;
+    this.cubeRT.dispose();
+    this.cubeRT = new THREE.WebGLCubeRenderTarget(size, {
+      type: THREE.HalfFloatType,
+      generateMipmaps: false,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter
+    });
+    this.cubeCam.renderTarget = this.cubeRT;
+    // the PMREM chain is sized from the cube, so it has to be rebuilt too
+    if (this.scene.environment === this.target?.texture) this.scene.environment = null;
+    this.target?.dispose();
+    this.target = null;
+    this.checked = false;
   }
 
   setIntensity(v) {
@@ -145,7 +170,9 @@ export class Reflections {
     const moved = Math.hypot(focus.x - this._lastX, focus.z - this._lastZ);
     const stale = sky
       ? Math.abs(hour - this._lastHour) > 0.12
-      : this._timer >= this.interval && (moved > MOVED_ENOUGH || this._timer >= this.interval * 6);
+      : this.mode === 'keskin'
+        ? this._timer >= 0.3 && (moved > 8 || this._timer >= 2)
+        : this._timer >= this.interval && (moved > MOVED_ENOUGH || this._timer >= this.interval * 6);
     if (!stale) return;
 
     this._timer = 0;

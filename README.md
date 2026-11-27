@@ -6,7 +6,7 @@ veya indirme gerektirmez. Keçiören'in tepelerinden Ulus'a, Kızılay'dan
 şehir**; içinde sürebileceğin **45 farklı araç**, caddeleri dolduran **canlı
 trafik** ve viyadükleri üzerinde gerçekten işleyen **beş hatlı metro** var.
 
-![tür](https://img.shields.io/badge/tür-serbest%20sürüş-ff8a3d) ![motor](https://img.shields.io/badge/motor-three.js-34d3ff) ![lisans](https://img.shields.io/badge/varlık-%100%20prosedürel-5ce08a)
+![tür](https://img.shields.io/badge/tür-serbest%20sürüş-ff8a3d) ![motor](https://img.shields.io/badge/motor-three.js-34d3ff)
 
 ---
 
@@ -20,8 +20,9 @@ gömülüdür; açıldığında dışarıya **hiçbir istek** göndermez. USB'ye
 bilgisayarda da açabilirsin, dilediğin ismi verebilirsin.
 
 Gereken tek şey WebGL 2 destekli güncel bir tarayıcı (Chrome, Edge, Firefox,
-Safari). Harita, binalar, araçlar, dokular ve sesler dahil **her şey açılışta
-üretilir** — depoda tek bir model, resim veya ses dosyası yoktur.
+Safari). Harita, binalar, araçlar, dokular ve seslerin çoğu şu an açılışta
+koddan üretiliyor; bu bir kural değil, gerektiğinde hazır model (GLB), doku
+veya ses dosyaları da eklenebilir.
 
 ### GitHub Pages
 
@@ -616,3 +617,15 @@ birden fazla hücrenin güncelleme aralıklarını birbirinin üstüne yazıyord
 artık hepsi tek yüklemede gidiyor.
 
 Bütün profiller tek yerde: `src/quality.js`.
+
+## Görüntü kalitesi: bloom ve keskin yansımalar
+
+Ayarlar → Görüntü altında iki yeni seçenek var:
+
+- **Işık taşması (bloom):** farların, sokak lambalarının ve güneş parlamalarının
+  etrafa taşan ışığı. Eşik gün ışığına göre değişir: gündüz yalnızca güneş ve
+  yanan lambalar, gece sokak lambaları da parlar. Düşük ve Orta profillerde
+  kapalı, Yüksek'te hafif, Çok yüksek ve Ultra'da güçlü.
+- **Yansımalar → Keskin:** çevre küpü 64 yerine 256 piksel çözünürlükte ve daha
+  sık yakalanır; araç boyasında binalar net görünür. Çok yüksek ve Ultra
+  profillerinde varsayılan, Düşük'te yansıma kapalıdır.

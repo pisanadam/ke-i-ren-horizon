@@ -13,6 +13,7 @@ import { buildRamps } from './world/ramps.js';
 import { ColliderGrid } from './world/colliders.js';
 import { SkyEnv } from './world/skyEnv.js';
 import { Reflections, markReflective } from './world/reflections.js';
+import { PostFX } from './post.js';
 import { RigidWorld } from './world/rigid.js';
 import { Breakables } from './world/breakables.js';
 import { Masonry, brickMaterial, rubbleGeometry } from './world/masonry.js';
@@ -179,6 +180,7 @@ class Game {
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.4, 6000);
+    this.post = new PostFX(this.renderer, this.scene, this.camera);
 
     window.addEventListener('resize', () => this._onResize());
     document.addEventListener('visibilitychange', () => {
@@ -1664,7 +1666,7 @@ class Game {
       const t0 = performance.now();
       this.update(dt);
       const t1 = performance.now();
-      this.renderer.render(this.scene, this.camera);
+      this.post.render();
       this._msUpdate += t1 - t0;
       this._msDraw += performance.now() - t1;
     };
@@ -1988,11 +1990,15 @@ class Game {
     pool.value = damp(pool.value, on ? (0.16 * night + 0.05) * (main ? 1.35 : 1) : 0, 6, dt);
     this.headlightPool.scale.z = damp(this.headlightPool.scale.z, main ? 40 : 26, 5, dt);
     this.headlightPool.position.z = this.headlightPool.scale.z * 0.5;
-    this.playerCar.headMat.color.setScalar(on ? 1 : 0.33);
+    // with bloom on, a lit lamp runs past white so the lens flare catches it
+    const hot = this.post?.level ? 9 : 1;
+    this.post?.setNight(night);
+    this.playerCar.headMat.color.setScalar(on ? hot : 0.33);
 
     const braking = this.input.state.brake > 0.05 && this.vehicle.forwardSpeed > 0.4;
     const tail = braking ? 1 : (on ? 0.55 : 0.22);
-    this.playerCar.tailMat.color.setRGB(tail, tail * 0.14, tail * 0.11);
+    const tk = braking ? hot : 1;
+    this.playerCar.tailMat.color.setRGB(tail * tk, tail * 0.14 * tk, tail * 0.11 * tk);
     this.playerCar.signMat.color.setScalar(lerp(0.42, 1, night));
     this.playerCar.setLampGlow?.(on ? (main ? 1 : 0.8) : 0,
       braking ? 1 : (on ? 0.35 : 0), night);
