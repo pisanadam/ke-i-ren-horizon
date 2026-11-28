@@ -94,28 +94,101 @@ export function grassTexture() {
   });
 }
 
-/** Concrete pavement for sidewalks, with slab joints. */
+/**
+ * Kilit taşı: the interlocking concrete pavers every Ankara pavement is laid
+ * in. Bone-shaped blocks about 22 × 11 cm in running bond, grey with the odd
+ * paler or warmer one, the joints full of grit. The texture repeats every
+ * four metres, so one image holds 18 × 36 of them.
+ *
+ * Returns the colour map; the matching bump map (raised blocks, sunk joints)
+ * hangs off it as `.userData.bump`.
+ */
 export function sidewalkTexture() {
   return memo('sidewalk', () => {
-    const S = 256;
+    const S = 512;
+    const COLS = 18;
+    const ROWS = 36;
+    const bw = S / COLS;
+    const bh = S / ROWS;
+    const rng = makeRng(31337);
     const c = canvas(S, S);
     const g = c.getContext('2d');
-    const rng = makeRng(31337);
-    g.fillStyle = '#9a9689';
+    const b = canvas(S, S);
+    const gb = b.getContext('2d');
+
+    // the joints: sand and grit, darker than the blocks
+    g.fillStyle = '#5f5b54';
     g.fillRect(0, 0, S, S);
-    for (let i = 0; i < 4000; i++) {
-      const v = 140 + rng() * 60;
-      g.fillStyle = `rgba(${v | 0},${(v - 4) | 0},${(v - 14) | 0},0.25)`;
-      g.fillRect(rng() * S, rng() * S, 2, 2);
+    gb.fillStyle = '#202020';
+    gb.fillRect(0, 0, S, S);
+
+    // one bone: a rectangle pinched in at the middle of its long sides
+    const bone = (ctx, x, y, w, h) => {
+      const j = 1.2;               // half a joint
+      const n = h * 0.16;          // depth of the waist
+      const x0 = x + j, x1 = x + w - j, y0 = y + j, y1 = y + h - j;
+      const xm = x + w / 2;
+      ctx.beginPath();
+      ctx.moveTo(x0 + 1.5, y0);
+      ctx.lineTo(xm - w * 0.14, y0);
+      ctx.lineTo(xm, y0 + n);
+      ctx.lineTo(xm + w * 0.14, y0);
+      ctx.lineTo(x1 - 1.5, y0);
+      ctx.lineTo(x1, y0 + 1.5);
+      ctx.lineTo(x1, y1 - 1.5);
+      ctx.lineTo(x1 - 1.5, y1);
+      ctx.lineTo(xm + w * 0.14, y1);
+      ctx.lineTo(xm, y1 - n);
+      ctx.lineTo(xm - w * 0.14, y1);
+      ctx.lineTo(x0 + 1.5, y1);
+      ctx.lineTo(x0, y1 - 1.5);
+      ctx.lineTo(x0, y0 + 1.5);
+      ctx.closePath();
+    };
+
+    for (let r = 0; r < ROWS; r++) {
+      const shift = r % 2 ? bw / 2 : 0;
+      for (let k = -1; k < COLS; k++) {
+        const x = k * bw + shift;
+        const y = r * bh;
+        // grey, with a scatter of paler, darker and faintly warm blocks
+        const t = rng();
+        let v = 150 + (rng() - 0.5) * 26;
+        let warm = 0;
+        if (t > 0.94) v += 28;
+        else if (t > 0.88) v -= 26;
+        else if (t > 0.84) warm = 14;
+        for (const dx of [0, S]) {
+          if (x + dx > S || x + dx + bw < 0) continue;
+          bone(g, x + dx, y, bw, bh);
+          g.fillStyle = `rgb(${v + warm | 0},${v + warm * 0.4 | 0},${v - warm * 0.4 - 6 | 0})`;
+          g.fill();
+          bone(gb, x + dx, y, bw, bh);
+          gb.fillStyle = '#d8d8d8';
+          gb.fill();
+        }
+      }
     }
-    g.strokeStyle = 'rgba(70,68,62,0.5)';
-    g.lineWidth = 2;
-    const step = S / 4;
-    for (let i = 0; i <= 4; i++) {
-      g.beginPath(); g.moveTo(i * step, 0); g.lineTo(i * step, S); g.stroke();
-      g.beginPath(); g.moveTo(0, i * step); g.lineTo(S, i * step); g.stroke();
+    // wear and grime on top
+    for (let i = 0; i < 7000; i++) {
+      const v = rng();
+      g.fillStyle = v > 0.5 ? `rgba(255,255,255,${(v - 0.5) * 0.12})` : `rgba(0,0,0,${v * 0.14})`;
+      g.fillRect(rng() * S, rng() * S, 1.5, 1.5);
     }
-    return finish(c, { repeat: [1, 1] });
+    for (let i = 0; i < 26; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const r = 10 + rng() * 40;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, 'rgba(40,36,30,0.10)');
+      grd.addColorStop(1, 'rgba(40,36,30,0)');
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+
+    const tex = finish(c, { repeat: [1, 1] });
+    tex.userData.bump = finish(b, { repeat: [1, 1], srgb: false });
+    return tex;
   });
 }
 

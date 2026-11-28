@@ -28,7 +28,9 @@ const RICH_PAINT = TIER.tier !== 'mobile';
 /** Detail levels: the player's car gets the dense mesh, traffic a lighter one. */
 const QUALITY = {
   high: { rings: 64, pts: 40, cabRings: 30, cabPts: 32, wheelSeg: 44, blockSeg: 6, trim: true },
-  low: { rings: 16, pts: 12, cabRings: 8, cabPts: 10, wheelSeg: 9, blockSeg: 2, trim: false }
+  low: { rings: 16, pts: 12, cabRings: 8, cabPts: 10, wheelSeg: 9, blockSeg: 2, trim: false },
+  // kerbside: thousands of them, never closer than the pavement
+  parked: { rings: 11, pts: 10, cabRings: 5, cabPts: 8, wheelSeg: 8, blockSeg: 2, trim: false }
 };
 
 /**
@@ -1634,3 +1636,46 @@ export function createPlayerCar(spec, colourHex) {
 }
 
 export { MATS as CAR_MATERIALS };
+
+/**
+ * One parked car, for drawing instanced: the body on its own (white, tinted
+ * per instance) and everything else — glass, bumpers, lamps, plates, wheels —
+ * in a second vertex-coloured geometry.
+ */
+export function parkedCarTemplate(spec) {
+  const parts = buildCarParts(spec, 'parked');
+  const { sillY } = parts.dims;
+  const L = spec.length;
+  const W = spec.width;
+  const noseZ = L / 2;
+  const tailZ = -L / 2;
+  // There are thousands of these, so the trim, chrome and lamp lenses of a
+  // full car — three quarters of its triangles — are replaced by a few boxes:
+  // dark bumpers and the four lamps, which is all that reads from the road.
+  const hy = sillY + spec.bodyHeight * 0.58;
+  const ty = sillY + spec.bodyHeight * 0.6;
+  const bump = sillY + spec.bodyHeight * 0.18;
+  const list = [
+    parts.glass,
+    box(W * 0.92, spec.bodyHeight * 0.34, 0.16, 0, bump, noseZ - 0.02, 0x2a2d31),
+    box(W * 0.92, spec.bodyHeight * 0.34, 0.16, 0, bump, tailZ + 0.02, 0x2a2d31),
+    box(W * 0.2, 0.11, 0.06, -W * 0.3, hy, noseZ - 0.06, 0xdfe3e6),
+    box(W * 0.2, 0.11, 0.06, W * 0.3, hy, noseZ - 0.06, 0xdfe3e6),
+    box(W * 0.2, 0.12, 0.06, -W * 0.3, ty, tailZ + 0.06, 0x9a1b17),
+    box(W * 0.2, 0.12, 0.06, W * 0.3, ty, tailZ + 0.06, 0x9a1b17),
+    box(W * 0.24, 0.1, 0.03, 0, bump + 0.12, noseZ + 0.07, 0xdfe3e9),
+    box(W * 0.24, 0.1, 0.03, 0, bump + 0.12, tailZ - 0.07, 0xdfe3e9)
+  ].filter(Boolean);
+  for (const w of parts.wheels) {
+    const g = parts.wheel.clone();
+    g.translate(w.x, w.y, w.z);
+    list.push(g);
+  }
+  const merged = mergeGeometries(list, false);
+  list.forEach((g) => g.dispose());
+  for (const k of ['detail', 'chrome', 'glow', 'signGlow', 'headLight', 'tailLight', 'wheel', 'wheelL', 'tyre', 'tyreL', 'caliper']) {
+    parts[k]?.dispose?.();
+  }
+  // Two meshes: the body takes a colour per car, the rest stays as it is.
+  return { paint: parts.paint, rest: merged };
+}

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { MAP, LANDMARKS } from './mapData.js';
+import { MAP, LANDMARKS, DISTRICT_GRIDS } from './mapData.js';
+import { parkedCarTemplate } from '../vehicles/carModel.js';
+import { CAR_BY_ID } from '../vehicles/catalog.js';
 import { softDotTexture } from '../textures.js';
-import { makeRng, randRange, randPick } from '../util/math.js';
+import { makeRng, randRange, randPick, smoothstep } from '../util/math.js';
 import { QUALITY } from '../quality.js';
 import { mergeByTile, instanceByTile } from './tiles.js';
 import { PedestrianCrowd } from './pedestrianCrowd.js';
@@ -23,41 +24,6 @@ function tinted(geo, colour) {
   return geo;
 }
 
-/** Simple low-poly car used for the parked cars lining the streets. */
-function parkedCarGeo(rng, colour) {
-  const parts = [];
-  const L = randRange(rng, 4.0, 4.8);
-  const W = randRange(rng, 1.75, 1.95);
-  const body = new THREE.BoxGeometry(W, 0.72, L);
-  body.translate(0, 0.62, 0);
-  parts.push(tinted(body, colour));
-
-  const cabinL = L * randRange(rng, 0.44, 0.54);
-  const cabin = new THREE.BoxGeometry(W * 0.88, 0.62, cabinL);
-  cabin.translate(0, 1.28, randRange(rng, -0.35, 0.15));
-  parts.push(tinted(cabin, colour));
-
-  const glass = new THREE.BoxGeometry(W * 0.9, 0.42, cabinL * 0.96);
-  glass.translate(0, 1.36, randRange(rng, -0.35, 0.15));
-  parts.push(tinted(glass, 0x2b3a48));
-
-  const wheelGeo = () => {
-    const g = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 8);
-    g.rotateZ(Math.PI / 2);
-    return g;
-  };
-  const wx = W / 2 - 0.04;
-  const wz = L * 0.32;
-  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
-    const w = wheelGeo();
-    w.translate(sx * wx, 0.32, sz * wz);
-    parts.push(tinted(w, 0x14161a));
-  }
-  const merged = mergeGeometries(parts, false);
-  parts.forEach((p) => p.dispose());
-  return merged;
-}
-
 export function buildProps(network, ground, colliders) {
   const rng = makeRng(515151);
   const group = new THREE.Group();
@@ -65,7 +31,6 @@ export function buildProps(network, ground, colliders) {
 
   const poleGeos = [];
   const furnitureGeos = [];
-  const parkedGeos = [];
   const wirePoints = [];
 
   // Where each breakable thing sits inside its merged mesh. The merge keeps
@@ -74,10 +39,6 @@ export function buildProps(network, ground, colliders) {
   const breakables = [];
   const pushPole = (geo) => {
     poleGeos.push(geo);
-    return geo;
-  };
-  const pushParked = (geo) => {
-    parkedGeos.push(geo);
     return geo;
   };
 
@@ -89,10 +50,51 @@ export function buildProps(network, ground, colliders) {
   const inLandmark = (x, z, scale = 1) =>
     LANDMARKS.some((l) => Math.hypot(x - l.x, z - l.z) < l.radius * scale);
 
-  const CAR_COLOURS = [
-    0xb8bcc2, 0x2b3138, 0xe8e8e6, 0x8d1f1f, 0x1f3f7a, 0x4b5a3c,
-    0x9a7b3f, 0x6e6e73, 0x1b6b5a, 0xd8ccb4, 0x3a3a3a, 0xa03a2a
+  /**
+   * What is parked in Ankara: a lot of white, then silver, grey and black,
+   * with the odd red, blue or green. Hatchbacks and saloons mostly, and the
+   * occasional taxi waiting outside its stand.
+   */
+  const PARK_COLOURS = [
+    [0xeeeeec, 30], [0xb8bcc2, 16], [0x6e6e73, 12], [0x1e2226, 12], [0x8d1f1f, 6],
+    [0x1f3f7a, 6], [0x2f4a3a, 3], [0xd8ccb4, 4], [0x5a3a2a, 3], [0x9aa3ab, 6]
   ];
+  const colourTotal = PARK_COLOURS.reduce((a, [, w]) => a + w, 0);
+  const pickColour = (r) => {
+    let t = r() * colourTotal;
+    for (const [c, w] of PARK_COLOURS) { t -= w; if (t <= 0) return c; }
+    return PARK_COLOURS[0][0];
+  };
+  const PARK_MIX = [
+    ['hatchback', 18], ['ekonomik', 16], ['aile-sedan', 12], ['kompakt', 12], ['sedan', 6],
+    ['station', 6], ['crossover', 8], ['mini-suv', 6], ['suv', 4], ['minivan', 4],
+    ['hibrit', 4], ['taksi', 3], ['kamyonet', 3]
+  ];
+  const templates = [];
+  let mixTotal = 0;
+  for (const [id, w] of PARK_MIX) {
+    const spec = CAR_BY_ID[id];
+    if (!spec) continue;
+    const t = parkedCarTemplate(spec);
+    templates.push({ ...t, len: spec.length, halfW: spec.width / 2, taxi: id === 'taksi', w, items: [] });
+    mixTotal += w;
+  }
+  const pickParked = (r) => {
+    let t = r() * mixTotal;
+    for (const tpl of templates) { t -= tpl.w; if (t <= 0) return tpl; }
+    return templates[0];
+  };
+  // how full the kerbs are, by graphics profile
+  const PARK_DENSITY = { dusuk: 0.25, orta: 0.4, yuksek: 0.6, cokyuksek: 0.75, ultra: 0.9 }[QUALITY.preset] ?? 0.6;
+  const urbanAt = (x, z) => {
+    let best = 0;
+    for (const g of DISTRICT_GRIDS) {
+      const d = Math.max(Math.abs(x - g.x) / (g.w * 0.5 + 200), Math.abs(z - g.z) / (g.h * 0.5 + 200));
+      if (d < 1) best = Math.max(best, 1 - d * d);
+    }
+    return best;
+  };
+
 
   // ------------------------------------------------------------ per-edge
   for (const edge of network.edges) {
@@ -220,34 +222,41 @@ export function buildProps(network, ground, colliders) {
     }
 
     // ---- parked cars -----------------------------------------------------
-    // Two wheels up on the kerb, the way half of Ankara parks. Keeping them
-    // out of the running lane means traffic and the player never clip them.
-    if (edge.type !== 'highway' && !edge.minor) {
-      for (let s = 14; s < total - 14; s += randRange(rng, 6.5, 15)) {
-        const sd = rng() > 0.5 ? 1 : -1;
-        if (rng() > 0.55) continue;
-        const p = at(s);
-        const off = hw + 0.15;
-        const x = p.x + p.rx * sd * off;
-        const z = p.z + p.rz * sd * off;
-        if (inLandmark(x, z, 0.9)) continue;
-        if (colliders.resolveCircle(x, z, 2.0)) continue;
-        const colour = randPick(rng, CAR_COLOURS);
-        const geo = parkedCarGeo(rng, colour);
-        const rot = Math.atan2(p.dx, p.dz) + (sd > 0 ? Math.PI : 0) + randRange(rng, -0.05, 0.05);
-        geo.applyMatrix4(
-          new THREE.Matrix4()
-            .makeTranslation(x, p.y + 0.1, z)
-            .multiply(new THREE.Matrix4().makeRotationY(rot))
-        );
-        const from = parkedGeos.length;
-        pushParked(geo);
-        breakables.push({
-          kind: 'park', x, y: p.y + 0.1, z, height: 1.5, yaw: rot,
-          bucket: 'parked', from, to: parkedGeos.length - 1,
-          box: colliders.add(x, z, 1.0, 2.2, rot),
-          colour
-        });
+    // Ankara's side streets are lined with cars nose to tail on both sides,
+    // two wheels up on the kerb. The main roads have fewer; motorways none.
+    // Same bodies as the traffic, built at a lighter detail, and their own
+    // generator per street so the rest of the street furniture keeps its
+    // place.
+    if (edge.type !== 'highway') {
+      const prng = makeRng(90001 + edge.id * 7919 + Math.round(total));
+      const mid = at(total / 2);
+      const urban = urbanAt(mid.x, mid.z);
+      // packed in the districts, thinning out to nothing on the open hills
+      const fill = (edge.major ? 0.35 : edge.minor ? 0.85 : 0.65) * smoothstep(0.15, 0.6, urban) * PARK_DENSITY;
+      for (const sd of [-1, 1]) {
+        let s = 12 + prng() * 6;
+        while (s < total - 12) {
+          const tpl = pickParked(prng);
+          const len = tpl.len;
+          const sc = s + len / 2;
+          s += len + 0.6 + prng() * 1.8;
+          if (prng() > fill) { s += prng() * 6; continue; }
+          const p = at(sc);
+          const off = hw + 0.15;
+          const x = p.x + p.rx * sd * off;
+          const z = p.z + p.rz * sd * off;
+          if (inLandmark(x, z, 0.9)) continue;
+          if (colliders.resolveCircle(x, z, 2.0)) continue;
+          const colour = tpl.taxi ? 0xf2c21b : pickColour(prng);
+          const rot = Math.atan2(p.dx, p.dz) + (sd > 0 ? Math.PI : 0) + (prng() - 0.5) * 0.08;
+          const item = {
+            kind: 'park', x, y: p.y + 0.06, z, height: 1.5, yaw: rot,
+            box: colliders.add(x, z, tpl.halfW, len / 2, rot),
+            colour, instances: []
+          };
+          tpl.items.push(item);
+          breakables.push(item);
+        }
       }
     }
 
@@ -429,11 +438,37 @@ export function buildProps(network, ground, colliders) {
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
     'furniture'
   );
-  sets.parked = tiled(
-    parkedGeos,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 }),
-    'parked-cars'
-  );
+  // Parked cars, instanced per body type: one mesh per tile for the
+  // paintwork, coloured per car, and one for everything else on it.
+  {
+    const paintMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.45 });
+    const restMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25 });
+    const tint = new THREE.Color();
+    templates.forEach((tpl, k) => {
+      if (!tpl.items.length) return;
+      const write = (it, i, d) => {
+        d.position.set(it.x, it.y, it.z);
+        d.rotation.set(0, it.yaw, 0);
+        d.scale.set(1, 1, 1);
+        return null;
+      };
+      const body = instanceByTile(tpl.items, tpl.paint, paintMat, 'parked-cars', (it, i, d) => {
+        write(it, i, d);
+        return tint.setHex(it.colour);
+      });
+      const rest = instanceByTile(tpl.items, tpl.rest, restMat, 'parked-cars', write);
+      for (const set of [body, rest]) {
+        for (const t of set.tiles) { t.mesh.castShadow = true; t.mesh.receiveShadow = true; }
+        group.add(set.group);
+      }
+      tpl.items.forEach((it, i) => {
+        if (body.slots[i]) it.instances.push(body.slots[i]);
+        if (rest.slots[i]) it.instances.push(rest.slots[i]);
+      });
+      sets[`parked-${k}`] = body;
+      sets[`parked-rest-${k}`] = rest;
+    });
+  }
 
   // Resolve each breakable to the tile mesh its pieces landed in. Everything
   // pushed for one object shares a position, so it shares a tile, and its

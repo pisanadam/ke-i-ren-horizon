@@ -375,9 +375,12 @@ export function buildRoads(network) {
     metalness: 0.02,
     color: 0xdadada
   });
+  const walkTex = sidewalkTexture();
   const walkMat = new THREE.MeshStandardMaterial({
-    map: sidewalkTexture(),
-    roughness: 0.95,
+    map: walkTex,
+    bumpMap: walkTex.userData.bump,
+    bumpScale: 1.4,
+    roughness: 0.92,
     metalness: 0
   });
   const kerbMat = new THREE.MeshStandardMaterial({ color: 0xb9b6ac, roughness: 0.9 });

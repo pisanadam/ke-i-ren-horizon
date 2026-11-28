@@ -93,7 +93,7 @@ const LAYER_RANGE = {
   furniture: 0.34,
   'tree-trunks': 0.60,
   'tree-canopies': 0.60,
-  'parked-cars': 0.40,
+  'parked-cars': 0.24,
   markings: 0.42,
   kerb: 0.50,
   pavement: 0.62,
