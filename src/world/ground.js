@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { baseHeight } from './heightfield.js';
-import { MAP, LANDMARKS, rampAt } from './mapData.js';
+import { MAP, LANDMARKS, rampAt, DISTRICT_GRIDS } from './mapData.js';
 import { clamp, lerp, smoothstep, fbm } from '../util/math.js';
 import { grassTexture } from '../textures.js';
 import { QUALITY } from '../quality.js';
@@ -14,12 +14,41 @@ const GREENS = LANDMARKS
   .filter((l) => l.green)
   .map((l) => ({ x: l.x, z: l.z, r: l.radius * 1.15 }));
 
-const TONE = {
-  dry: new THREE.Color(0x7d7f4c),
-  dryLight: new THREE.Color(0x99945c),
-  park: new THREE.Color(0x5f8f47),
-  rock: new THREE.Color(0x8a8172)
+/**
+ * Ground tones. The ground texture is neutral grey now, so these carry the
+ * whole hue; the factor converts the old tones, which were tuned against a
+ * green texture, so open hillside looks exactly as it did.
+ */
+const OLD_TEX = new THREE.Color(0x6b7440);
+const NEW_TEX = new THREE.Color(0x8c8c8c);
+const retone = (hex) => {
+  const c = new THREE.Color(hex);
+  return c.setRGB(c.r * OLD_TEX.r / NEW_TEX.r, c.g * OLD_TEX.g / NEW_TEX.g, c.b * OLD_TEX.b / NEW_TEX.b);
 };
+const onTex = (hex) => {
+  const c = new THREE.Color(hex);
+  return c.setRGB(c.r / NEW_TEX.r, c.g / NEW_TEX.g, c.b / NEW_TEX.b);
+};
+const TONE = {
+  dry: retone(0x7d7f4c),
+  dryLight: retone(0x99945c),
+  park: retone(0x5f8f47),
+  rock: retone(0x8a8172),
+  // Between Ankara's apartment blocks the ground is not lawn: it is beaten
+  // earth, gravel, a strip of concrete, the odd tuft of dry grass.
+  dirt: onTex(0x76694f),
+  concrete: onTex(0x7f7b72)
+};
+
+/** How built-up a point is, 0 on open hillside to 1 in a district's core. */
+function urbanAt(x, z) {
+  let best = 0;
+  for (const g of DISTRICT_GRIDS) {
+    const d = Math.max(Math.abs(x - g.x) / (g.w * 0.5 + 200), Math.abs(z - g.z) / (g.h * 0.5 + 200));
+    if (d < 1) best = Math.max(best, 1 - d * d);
+  }
+  return best;
+}
 
 /** How far round a building the ground eases back into the hillside. */
 const PAD_BLEND = 5;
@@ -176,6 +205,15 @@ export class Ground {
   _shade(x, z, out) {
     const dry = TONE.dry;
     out.copy(dry).lerp(TONE.dryLight, fbm(x * 0.008, z * 0.008, 3));
+    // inside the districts the hillside gives way to earth and concrete,
+    // patchy, with the dry grass coming back in between
+    const urban = smoothstep(0.25, 0.7, urbanAt(x, z));
+    if (urban > 0) {
+      const n = fbm(x * 0.05 + 11, z * 0.05 - 7, 3);
+      const _c = TONE._tmp || (TONE._tmp = new THREE.Color());
+      _c.copy(TONE.dirt).lerp(TONE.concrete, smoothstep(0.45, 0.75, fbm(x * 0.11, z * 0.11, 2)));
+      out.lerp(_c, urban * (0.55 + 0.45 * smoothstep(0.3, 0.6, n)));
+    }
     if (this.isGreen(x, z)) out.lerp(TONE.park, 0.78);
 
     // expose bare rock where the hillside gets steep

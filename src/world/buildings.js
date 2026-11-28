@@ -352,18 +352,20 @@ export function buildBuildings(network, ground, colliders) {
         const p = at(s);
         const dens = density(p.x, p.z);
         // motorways crossing the hills between districts stay empty
-        if (dens < 0.05 || rng() > 0.25 + dens * 0.9) { s += 30; continue; }
+        if (dens < 0.05 || rng() > 0.3 + dens * 1.05) { s += 30; continue; }
 
         // ---- pick a footprint --------------------------------------------
         const wide = rng() < 0.35 + dens * 0.3;
         const w = wide ? randRange(rng, 16, 26) : randRange(rng, 10, 16);
         const depth = randRange(rng, 11, 17);
-        const setback = randRange(rng, 1.5, 5.5);
+        // in the districts the blocks stand right at the back of the pavement
+        const setback = dens > 0.45 ? randRange(rng, 0.4, 2.0) : randRange(rng, 1.5, 5.5);
         const offset = hw + 0.4 + walk + setback + depth / 2;
 
         const cx = p.x + p.rx * side * offset;
         const cz = p.z + p.rz * side * offset;
-        const step = w + randRange(rng, 3, 9);
+        // …and nearly shoulder to shoulder
+        const step = w + (dens > 0.45 ? randRange(rng, 1.2, 3.5) : randRange(rng, 3, 9));
 
         const ok =
           Math.abs(cx) < MAP.half - 20 &&
@@ -438,7 +440,9 @@ export function buildBuildings(network, ground, colliders) {
         );
         floors = clamp(floors, 2, 12);
 
-        const hasShops = (edge.major || edge.type === 'main') && rng() < 0.72;
+        // every main road has a row of shops; so do plenty of side streets
+        const shopRoll = rng();
+        const hasShops = (edge.major || edge.type === 'main') ? shopRoll < 0.85 : (dens > 0.5 && shopRoll < 0.4);
         const bodyH = floors * FLOOR;
         const baseY = hasShops ? SHOP_H : 0;
 
@@ -571,6 +575,7 @@ export function buildBuildings(network, ground, colliders) {
         }
 
         let narrowBay = false;
+        let bayOnFront = false;
         // Çıkma: the bay that every Ankara block of a certain age pushes out
         // over the street from the first floor up — a box of rooms hung a
         // metre past the wall, glazed on its front, often in a second colour.
@@ -604,6 +609,7 @@ export function buildBuildings(network, ground, colliders) {
             if (free(bays - 1, bays)) segs.push([bays - 1, bays]);
           }
           if (wantBay && segs.length) {
+            bayOnFront = true;
             const face = side > 0 ? 3 : 2;
             const bw = 1.1;
             const hwB = wSnap / 2;
@@ -650,7 +656,15 @@ export function buildBuildings(network, ground, colliders) {
           if (QUALITY.balconies !== false && floors >= 3 && brng() < 0.82 && !narrowBay) {
             const face = side > 0 ? 3 : 2;
             const bays = Math.round(dSnap / BAY);
-            const ks = bays >= 5 && QUALITY.tier !== 'mobile' ? [1, bays - 1] : [Math.floor(bays / 2)];
+            let ks = bays >= 5 && QUALITY.tier !== 'mobile' ? [1, bays - 1] : [Math.floor(bays / 2)];
+            // Half the blocks run their balconies the whole width of the
+            // front, floor over floor — the horizontal bands that make an
+            // Ankara street. Not where a bay already hangs off the wall.
+            const band = makeRng(5153 + count * 389)() < 0.5 && !bayOnFront && QUALITY.tier !== 'mobile';
+            if (band && bays >= 2) {
+              ks = [];
+              for (let k = 1; k < bays; k += 2) ks.push(k);
+            }
             const tint = BALCONY_TINTS[Math.floor(brng() * BALCONY_TINTS.length)];
             const hwB = wSnap / 2;
             const hdB = dSnap / 2;

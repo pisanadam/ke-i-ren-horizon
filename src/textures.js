@@ -80,13 +80,14 @@ export function grassTexture() {
     const c = canvas(S, S);
     const g = c.getContext('2d');
     const rng = makeRng(90210);
-    g.fillStyle = '#6b7440';
+    // Neutral: the hue comes from the terrain's vertex colours, so the same
+    // texture can be grass in a park and dust and gravel between apartments.
+    g.fillStyle = '#8c8c8c';
     g.fillRect(0, 0, S, S);
     for (let i = 0; i < 5200; i++) {
       const t = rng();
-      g.fillStyle = t > 0.72
-        ? `rgba(${130 + rng() * 40 | 0},${140 + rng() * 30 | 0},${72 + rng() * 30 | 0},0.5)`
-        : `rgba(${76 + rng() * 30 | 0},${86 + rng() * 26 | 0},${48 + rng() * 22 | 0},0.55)`;
+      const v = t > 0.72 ? 150 + rng() * 45 : 95 + rng() * 40;
+      g.fillStyle = `rgba(${v | 0},${v | 0},${v | 0},0.5)`;
       g.fillRect(rng() * S, rng() * S, 1 + rng() * 3, 1 + rng() * 3);
     }
     return finish(c, { repeat: [1, 1] });
@@ -119,14 +120,19 @@ export function sidewalkTexture() {
 }
 
 const FACADE_PALETTES = {
-  // Ankara apartment blocks: sand, cream, brick, pale grey
-  sand:   { wall: '#c9b393', trim: '#b09b7c', glass: '#2c3a4a' },
-  cream:  { wall: '#ddd3bd', trim: '#c3b79e', glass: '#31404f' },
-  brick:  { wall: '#a9694f', trim: '#8f5641', glass: '#2b3846' },
-  grey:   { wall: '#b6b7b3', trim: '#9b9c98', glass: '#2a3644' },
-  ochre:  { wall: '#c99a5b', trim: '#ad8149', glass: '#2d3b4b' },
-  white:  { wall: '#e6e4dd', trim: '#cbc8bf', glass: '#33424f' },
-  teal:   { wall: '#8fa9a4', trim: '#78918d', glass: '#28353f' }
+  // Ankara apartment blocks, from street photos of Keçiören and Etlik: the
+  // plaster is painted, and painted in colour — egg-yolk yellow, salmon,
+  // terracotta, sage — with plenty of cream and beige in between.
+  sand:   { wall: '#d8bd8c', trim: '#bfa275', glass: '#2c3a4a' },
+  cream:  { wall: '#eadcbb', trim: '#cfc09f', glass: '#31404f' },
+  brick:  { wall: '#b9694c', trim: '#9b553c', glass: '#2b3846' },
+  grey:   { wall: '#bdbab2', trim: '#a19e96', glass: '#2a3644' },
+  ochre:  { wall: '#dba855', trim: '#bd8f42', glass: '#2d3b4b' },
+  white:  { wall: '#ebe8df', trim: '#cfcbc0', glass: '#33424f' },
+  teal:   { wall: '#a3b59a', trim: '#8a9b82', glass: '#28353f' },
+  salmon: { wall: '#e2a28f', trim: '#c78774', glass: '#2c3a48' },
+  yellow: { wall: '#ecc956', trim: '#cfaa3e', glass: '#2d3a48' },
+  pink:   { wall: '#dcb0b0', trim: '#c09494', glass: '#2d3946' }
 };
 
 export const FACADE_KEYS = Object.keys(FACADE_PALETTES);
