@@ -16,12 +16,14 @@ import * as THREE from 'three';
  */
 
 const CELL = 24;
+const cellKey = (ix, iz) => (ix + 1024) * 2048 + iz + 1024;
 
 export class Breakables {
   constructor(rigid) {
     this.rigid = rigid;
     this.scene = rigid?.scene ?? null;
-    this.items = [];
+    this.count = 0;
+    this._ids = 0;
     this.cells = new Map();
     this.broken = 0;
     this.masonry = null;
@@ -34,17 +36,42 @@ export class Breakables {
    *   shape data the pieces need.
    */
   add(o) {
-    const item = { ...o, gone: false, id: this.items.length };
-    this.items.push(item);
+    const item = o;
+    item.gone = false;
+    item.id = this._ids++;
+    this.count++;
     if (item.box) {
       item.box.frail = true;
       item.box.brk = item;
     }
-    const k = `${Math.floor(o.x / CELL)}:${Math.floor(o.z / CELL)}`;
+    const k = cellKey(Math.floor(o.x / CELL), Math.floor(o.z / CELL));
     let arr = this.cells.get(k);
     if (!arr) this.cells.set(k, (arr = []));
     arr.push(item);
     return item;
+  }
+
+  /**
+   * Takes something off the books because the square of the city it stands in
+   * is being let go. Whatever was knocked out of it goes too: by the time the
+   * street is built again, somebody has been round to repair it.
+   */
+  remove(item) {
+    const k = cellKey(Math.floor(item.x / CELL), Math.floor(item.z / CELL));
+    const arr = this.cells.get(k);
+    const i = arr ? arr.indexOf(item) : -1;
+    if (i < 0) return;
+    arr[i] = arr[arr.length - 1];
+    arr.pop();
+    if (!arr.length) this.cells.delete(k);
+    this.count--;
+    if (item.box) item.box.brk = null;
+    this.onRemove?.(item);
+    if (item.walls) this.masonry?.release(item);
+    for (const root of item.rooms || []) {
+      root.removeFromParent();
+      for (const m of root.children) m.geometry.dispose();
+    }
   }
 
   /**
@@ -73,7 +100,7 @@ export class Breakables {
     const z1 = Math.floor((z + r) / CELL);
     for (let ix = x0; ix <= x1; ix++) {
       for (let iz = z0; iz <= z1; iz++) {
-        for (const it of this.cells.get(`${ix}:${iz}`) || []) {
+        for (const it of this.cells.get(cellKey(ix, iz)) || []) {
           if ((all || !it.gone) && Math.hypot(it.x - x, it.z - z) <= r) out.push(it);
         }
       }
@@ -290,7 +317,7 @@ export class Breakables {
       this._inside = new THREE.MeshStandardMaterial({ color: 0x4b4945, roughness: 1, side: THREE.DoubleSide });
     }
     const root = new THREE.Group();
-    root.position.set(item.x, item.y + 0.025, item.z);
+    root.position.set(item.x, item.y + (item.walls.find((w) => w.face === face)?.baseY ?? 0) + 0.025, item.z);
     root.rotation.y = item.rot ?? 0;
     root.name = 'building-breach';
     const hw = item.hw ?? 6;
@@ -318,6 +345,7 @@ export class Breakables {
       if (face < 2) add(width, 0.12, depth, centre.x, 0.035, innerZ, this._inside);
       else add(depth, 0.12, width, innerX, 0.035, centre.z, this._inside);
       this.scene.add(root);
+      (item.rooms ||= []).push(root);
       return;
     }
     const edge = 0.18;
@@ -341,6 +369,7 @@ export class Breakables {
       else add(0.34, size * 1.6, size, centre.x - outward.x * 0.12, y, centre.z + side * width * 0.5);
     }
     this.scene.add(root);
+    (item.rooms ||= []).push(root);
   }
 
   /** Collapses a run of vertices onto one point, where nothing can see them. */

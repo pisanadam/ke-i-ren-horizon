@@ -163,8 +163,6 @@ diffuseColor.rgb *= tarA.rgb * (0.75 + tarB.g * 2.1);`);
     tar.reset(); stone.reset(); paint.reset();
     const inside = (x, z) => x >= x0 && x < x1 && z >= z0 && z < z1;
     const S = net.seg;
-
-    let tick = 0;
     for (const id of net.edgesIn(x0, z0, x1, z1)) {
       const e = net.edges[id];
       const hw = e.width * 0.5;
@@ -387,7 +385,7 @@ diffuseColor.rgb *= tarA.rgb * (0.75 + tarB.g * 2.1);`);
           }
         }
       }
-      if ((++tick & 3) === 0) yield;
+      yield;
     }
 
     // ---- corners and dead ends ------------------------------------------

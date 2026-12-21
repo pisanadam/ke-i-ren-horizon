@@ -1,591 +1,649 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { mergeByTile, instanceByTile } from './tiles.js';
-import { facadeTexture, shopTexture, roofTexture, FACADE_KEYS } from '../textures.js';
-import { LANDMARKS, MAP, DISTRICT_GRIDS } from './mapData.js';
-import { makeRng, clamp, randRange, randPick } from '../util/math.js';
+import { BLD, KIND } from './cityData.js';
+import { buildingsIn } from './ground.js';
+import { Mesher, linear } from './mesher.js';
+import { TileLayer } from './stream.js';
+import { SKIN, SKINS, TINTS, ROOFS, BAY, FLOOR, SHOP_H, cityMaterial, skinTexture } from './facades.js';
 import { QUALITY } from '../quality.js';
 
-const BAY = 3.4;          // facade texture cell width in metres
-const FLOOR = 3.0;        // facade texture cell height in metres
-const TEX_W = BAY * 4;
-const TEX_H = FLOOR * 4;
-const SHOP_H = 4.2;
-const SHOP_TEX_W = 24;
+/** Far squares hold plain blocks, near ones the same blocks up close. */
+export const FAR = 400;
+export const NEAR = 200;
 
 /** How tall the knockable band at the foot of a wall is, and how wide a cell. */
 const BAND_H = 4.4;
 const CELL_W = 2.2;
+const BALC_D = 1.2;
 
-/** A balcony: two bays wide, hung off the wall at floor level. */
-const BALC_W = BAY * 2 - 0.5;
-const BALC_D = 1.25;
-const BALCONY_TINTS = [0xffffff, 0xf3e6d6, 0xe3ece6, 0xf0dfdf, 0xe6e4f0, 0xfaf3dc];
+const M = new Mesher(true);
 
-/**
- * One balcony, outward along +Z from a wall at z = 0: a concrete slab, a
- * solid parapet across the front and down both sides. Every apartment's
- * balconies share this and are drawn instanced, tile by tile.
- */
-function balconyGeometry() {
-  const parts = [];
-  const box = (w, h, d, x, y, z, colour) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(x, y, z);
-    parts.push(colouredGeo(g, colour));
-  };
-  const slab = 0.16;
-  const ph = 1.0;
-  box(BALC_W, slab, BALC_D, 0, slab / 2, BALC_D / 2, 0x9c9890);
-  box(BALC_W, ph, 0.1, 0, slab + ph / 2, BALC_D - 0.05, 0xe2ddd2);
-  box(0.1, ph, BALC_D - 0.1, -BALC_W / 2 + 0.05, slab + ph / 2, (BALC_D - 0.1) / 2, 0xe2ddd2);
-  box(0.1, ph, BALC_D - 0.1, BALC_W / 2 - 0.05, slab + ph / 2, (BALC_D - 0.1) / 2, 0xe2ddd2);
-  // the handrail capping the parapet
-  box(BALC_W + 0.06, 0.06, 0.16, 0, slab + ph + 0.03, BALC_D - 0.05, 0x4a4c4f);
-  const geo = mergeGeometries(parts, false);
-  parts.forEach((g) => g.dispose());
-  return geo;
-}
+/** Small repeatable random numbers from a building's own index. */
+const hash = (i, k) => {
+  let h = Math.imul(i + 1, 374761393) ^ Math.imul(k + 11, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+const pick = (list, r) => list[Math.min(list.length - 1, Math.floor(r * list.length))];
+
+/** Each face of a footprint: where it starts, and which way it runs and looks. */
+const FACES = [
+  (w, d) => [-w, d, 1, 0, 0, 1, w * 2],
+  (w, d) => [w, -d, -1, 0, 0, -1, w * 2],
+  (w, d) => [w, d, 0, -1, 1, 0, d * 2],
+  (w, d) => [-w, -d, 0, 1, -1, 0, d * 2]
+];
 
 /**
- * Four side walls of a box, UV-mapped so the facade texture tiles per floor.
+ * Every building in the district, on its real footprint.
  *
- * The bottom four and a half metres of each wall — everything a car can
- * physically reach — is laid out as a grid of small quads instead of one big
- * one. That is what makes a hole possible: driving into a wall takes out the
- * two-by-two block of cells you hit and leaves the rest of the building
- * standing. Above the band the wall is a single quad, because nothing up
- * there is ever going to be hit by a car.
- *
- * The whole city's facades come to about thirty thousand triangles, so
- * splitting the reachable strip costs very little, and the tiling means only
- * the few blocks around you are ever drawn.
- *
- * The layout is recorded on `geo.userData.walls` so a breach can find the
- * exact vertices of one cell later.
+ * The map says where a building stands, how it is turned, what it is and —
+ * for some — how many floors it has. The rest is made up here, always the
+ * same way for the same building: which skin it wears, its colour, its roof,
+ * its balconies. Two layers draw them: 400 m squares of plain blocks out to
+ * the view distance, and 200 m squares round the car where walls are cut into
+ * cells that can be knocked out, balconies hang and roofs have their clutter.
  */
-function wallBox(w, h, d, texW, texH, vOffset = 0) {
-  const hw = w / 2;
-  const hd = d / 2;
-  const uW = w / texW;
-  const uD = d / texW;
-  const vH = h / texH;
-  const v0 = vOffset;
-  const v1 = vOffset + vH;
+export class Buildings {
+  constructor(network, ground, colliders, breakables, streamer) {
+    this.net = network;
+    this.ground = ground;
+    this.colliders = colliders;
+    this.breakables = breakables;
+    this.masonry = null;
+    this.group = new THREE.Group();
+    this.group.name = 'buildings';
+    this.group.matrixAutoUpdate = false;
+    this.material = cityMaterial();
+    this.count = BLD.n;
 
-  const pos = [];
-  const uv = [];
-  const nor = [];
-  const idx = [];
+    this.far = streamer.add(new TileLayer({
+      name: 'uzak-bina', size: FAR, radius: QUALITY.buildFar, weight: 0.55,
+      build: (x, z, s) => this._farTile(x, z, s),
+      dispose: (t) => this._drop(t)
+    }));
+    this.near = streamer.add(new TileLayer({
+      name: 'yakin-bina', size: NEAR, radius: QUALITY.buildNear, weight: 0.5,
+      build: (x, z, s) => this._nearTile(x, z, s),
+      dispose: (t) => this._drop(t)
+    }));
 
-  /** One quad, from corners given anticlockwise seen from outside. */
-  const quad = (a, b, c, dd, n, uA, uB, vBot, vTop) => {
-    const base = pos.length / 3;
-    pos.push(...a, ...b, ...c, ...dd);
-    nor.push(...n, ...n, ...n, ...n);
-    uv.push(uA, vBot, uB, vBot, uB, vTop, uA, vTop);
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    return base;
-  };
+    /** For the brick layer: each skin alone, made the first time it is hit. */
+    this.bricks = {};
+    SKINS.forEach((s, i) => {
+      Object.defineProperty(this.bricks, s.key, {
+        get: () => {
+          const map = skinTexture(i);
+          const mat = new THREE.MeshStandardMaterial({ map, roughness: 0.9 });
+          Object.defineProperty(this.bricks, s.key, { value: mat });
+          return mat;
+        },
+        configurable: true,
+        enumerable: true
+      });
+    });
+  }
 
-  const bandH = Math.min(h, BAND_H);
-  const rows = h > 1.2 ? 2 : 1;
-  const walls = [];
+  // ----------------------------------------------------------------- rules
+
+  /** Is a point under some other building? Returns its index, or −1. */
+  _under(x, z, not) {
+    let hit = -1;
+    buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
+      if (hit >= 0 || j === not) return;
+      const dx = x - BLD.x[j];
+      const dz = z - BLD.z[j];
+      const c = Math.cos(BLD.rot[j]);
+      const s = Math.sin(BLD.rot[j]);
+      if (Math.abs(dx * c - dz * s) < BLD.hw[j] && Math.abs(dx * s + dz * c) < BLD.hd[j]) hit = j;
+    });
+    return hit;
+  }
+
+  /** Everything the map does not say about building `i`. */
+  spec(i) {
+    const kind = BLD.kind[i];
+    // the pieces of an L-shaped block follow its first piece in every choice
+    let id = i;
+    while (id > 0 && !BLD.first[id]) id--;
+    const r = (k) => hash(id, k);
+    const hw = BLD.hw[i];
+    const hd = BLD.hd[i];
+    const c = Math.cos(BLD.rot[i]);
+    const s = Math.sin(BLD.rot[i]);
+    const x = BLD.x[i];
+    const z = BLD.z[i];
+    const wx = (lx, lz) => x + lx * c + lz * s;
+    const wz = (lx, lz) => z - lx * s + lz * c;
+    const g = this.ground;
+
+    let floors = Math.max(1, BLD.floors[i]);
+    const face = BLD.face[i];
+    const shops = !!BLD.shops[i] && (kind === KIND.apartman || kind === KIND.ticari);
+
+    let skin = SKIN.pvc;
+    if (kind === KIND.apartman || kind === KIND.ticari) {
+      const t = r(1);
+      if (floors <= 2) skin = t < 0.45 ? SKIN.eski : SKIN.pvc;
+      else if (floors < 7) skin = t < 0.32 ? SKIN.pvc : t < 0.6 ? SKIN.camli : t < 0.78 ? SKIN.bantli : t < 0.9 ? SKIN.fransiz : SKIN.eski;
+      else skin = t < 0.34 ? SKIN.modern : t < 0.56 ? SKIN.camli : t < 0.8 ? SKIN.bantli : SKIN.pvc;
+      if (kind === KIND.ticari && (floors <= 3 || hw * hd > 500)) skin = r(2) < 0.6 ? SKIN.ofis : SKIN.bantli;
+    } else if (kind === KIND.ev) skin = r(1) < 0.6 ? SKIN.eski : SKIN.pvc;
+    else if (kind === KIND.okul || kind === KIND.kamu) skin = SKIN.kamu;
+    else if (kind === KIND.hastane) skin = r(1) < 0.5 ? SKIN.kamu : SKIN.bantli;
+    else if (kind === KIND.cami) skin = SKIN.tas;
+    else if (kind === KIND.sanayi) skin = SKIN.sanayi;
+    else if (kind === KIND.kulube) skin = SKIN.sagir;
+
+    // ground along the four corners, in the order the faces run
+    const cg = [
+      g.landHeight(wx(-hw, hd), wz(-hw, hd)), g.landHeight(wx(hw, hd), wz(hw, hd)),
+      g.landHeight(wx(hw, -hd), wz(hw, -hd)), g.landHeight(wx(-hw, -hd), wz(-hw, -hd))
+    ];
+    const ends = [[cg[0], cg[1]], [cg[2], cg[3]], [cg[1], cg[2]], [cg[3], cg[0]]];
+    const lo = Math.min(...cg);
+    const hi = Math.max(...cg);
+    // the way in is on the street, and that is where the floors count from
+    const front = Math.max(ends[face][0], ends[face][1]);
+    const floorY = Math.min(shops ? front : hi, lo + 4.6) + (shops ? 0.02 : 0.15);
+
+    let body = floors - (shops ? 1 : 0);
+    if (kind === KIND.cami) body = Math.max(2, floors);
+    if (kind === KIND.sanayi) body = Math.max(2, floors);
+    if (shops) body = Math.max(1, body);
+    const bodyY = floorY + (shops ? SHOP_H : 0);
+    const top = bodyY + body * FLOOR + (kind === KIND.kulube ? 0 : 0.15);
+
+    const white = kind === KIND.okul || kind === KIND.kamu || kind === KIND.hastane || kind === KIND.cami;
+    const tint = white ? pick([0xf0ede4, 0xe9e2d0, 0xdfe3e2, 0xe6d6bd], r(3))
+      : kind === KIND.sanayi ? pick([0xb9c2c6, 0xa9b3a0, 0xc9c3b2, 0x9fb0bd], r(3))
+        : pick(TINTS, r(3));
+
+    const small = Math.min(hw, hd);
+    const pitched = kind === KIND.cami ? false
+      : kind === KIND.sanayi || kind === KIND.ticari || kind === KIND.hastane ? false
+        : kind === KIND.okul || kind === KIND.kamu ? r(4) < 0.6
+          : small < 13 && (floors >= 9 ? r(4) < 0.35 : r(4) < 0.86);
+
+    return {
+      i, id, kind, x, z, c, s, rot: BLD.rot[i], hw, hd, wx, wz, floors, body, shops, face, skin,
+      lo, hi, ends, floorY, bodyY, top, tint, pitched, roof: pick(ROOFS, r(5)), seed: (r(6) * 255) | 0,
+      u0: (r(7) * 4) | 0, v0: (r(8) * 4) | 0, shopRow: (r(9) * 4) | 0, shopSkin: r(10) < 0.5 ? SKIN.dukkan1 : SKIN.dukkan2, r
+    };
+  }
+
+  // ---------------------------------------------------------------- pieces
+
+  /** What stands on the other side of a wall: open air, a neighbour, itself. */
+  _backing(b, f, near) {
+    const [bx, bz, ax, az, ox, oz, span] = FACES[f](b.hw, b.hd);
+    const at = (t, o) => this._under(b.wx(bx + ax * span * t + ox * o, bz + az * span * t + oz * o),
+      b.wz(bx + ax * span * t + ox * o, bz + az * span * t + oz * o), b.i);
+    const mid = at(0.5, 0.35);
+    if (mid >= 0 && BLD.floors[mid] >= BLD.floors[b.i] && at(0.08, 0.35) === mid && at(0.92, 0.35) === mid) return 'hidden';
+    if (near === undefined && mid < 0 && at(0.5, 2.4) < 0) return 'open';
+    return at(0.5, 2.4) >= 0 ? 'blind' : 'open';
+  }
+
+  /** An upright quad on a wall, `u` along it and `o` out from it. */
+  _wall(b, F, u0, u1, y0, y1, o, ua, ub, va, vb, aoA = 255, aoB = 255) {
+    const [bx, bz, ax, az, ox, oz] = F;
+    const lx0 = bx + ax * u0 + ox * o; const lz0 = bz + az * u0 + oz * o;
+    const lx1 = bx + ax * u1 + ox * o; const lz1 = bz + az * u1 + oz * o;
+    const x0 = b.wx(lx0, lz0); const z0 = b.wz(lx0, lz0);
+    const x1 = b.wx(lx1, lz1); const z1 = b.wz(lx1, lz1);
+    const nx = ox * b.c + oz * b.s; const nz = -ox * b.s + oz * b.c;
+    M.fac2 = aoA;
+    const a = M.vert(x0, y0, z0, nx, 0, nz, ua, va);
+    M.vert(x1, y0, z1, nx, 0, nz, ub, va);
+    M.fac2 = aoB;
+    M.vert(x1, y1, z1, nx, 0, nz, ub, vb);
+    M.vert(x0, y1, z0, nx, 0, nz, ua, vb);
+    M.face(a, a + 1, a + 2, a + 3);
+    return a;
+  }
+
+  /** A closed bay hanging over the pavement, storey over storey. */
+  _oriel(b, F, u0, u1, y0, y1, d, ua, ub, va, vb) {
+    this._wall(b, F, u0, u1, y0, y1, d, ua, ub, va, vb, 190, 255);
+    const [bx, bz, ax, az, ox, oz] = F;
+    const P = (u, o) => [b.wx(bx + ax * u + ox * o, bz + az * u + oz * o), b.wz(bx + ax * u + ox * o, bz + az * u + oz * o)];
+    const k = M.fac0;
+    M.fac0 = SKIN.sagir;
+    const [a0x, a0z] = P(u0, 0); const [a1x, a1z] = P(u0, d);
+    const [b0x, b0z] = P(u1, 0); const [b1x, b1z] = P(u1, d);
+    M.fac2 = 200;
+    M.quad(a0x, y0, a0z, a1x, y0, a1z, a1x, y1, a1z, a0x, y1, a0z, 0, va, 0.35, vb);
+    M.quad(b1x, y0, b1z, b0x, y0, b0z, b0x, y1, b0z, b1x, y1, b1z, 0, va, 0.35, vb);
+    M.fac2 = 90;
+    M.quad(a0x, y0, a0z, b0x, y0, b0z, b1x, y0, b1z, a1x, y0, a1z, 0, 0, 1, 0.3);
+    M.fac0 = k;
+  }
+
+  /** The roof. `near` adds what is only worth drawing from the street. */
+  _roof(b, near) {
+    const { hw, hd, top } = b;
+    const quadL = (p, u0, v0, u1, v1) => M.quad(
+      b.wx(p[0], p[2]), p[1], b.wz(p[0], p[2]), b.wx(p[3], p[5]), p[4], b.wz(p[3], p[5]),
+      b.wx(p[6], p[8]), p[7], b.wz(p[6], p[8]), b.wx(p[9], p[11]), p[10], b.wz(p[9], p[11]), u0, v0, u1, v1);
+    M.fac2 = 255; M.fac3 = 0;
+    if (b.pitched) {
+      const o = 0.5;
+      const W = hw + o;
+      const D = hd + o;
+      const m = Math.min(W, D);
+      const h = Math.min(3.4, m * (0.42 + b.r(11) * 0.12));
+      const y = top - 0.02;
+      const yr = y + h;
+      const T = 0.8;                             // skin units to a metre of tile
+      M.fac0 = SKIN.kiremit;
+      M.colour(b.roof);
+      const len = Math.hypot(m, h) * T;
+      const rx = W - m;
+      const rz = D - m;
+      const slope = (ax, az, bx, bz, cx, cz, dx, dz) => {
+        const l = Math.hypot(bx - ax, bz - az) * T;
+        const i0 = M.v;
+        quadL([ax, y, az, bx, y, bz, cx, yr, cz, dx, yr, dz], 0, 0, l, len);
+        // the ridge is shorter than the eaves: keep the tiles square
+        const u = ((dx - ax) * (bx - ax) + (dz - az) * (bz - az)) / Math.max(1e-3, Math.hypot(bx - ax, bz - az)) * T;
+        const w = Math.hypot(cx - dx, cz - dz) * T;
+        M.uv[(i0 + 2) * 2] = u + w;
+        M.uv[(i0 + 3) * 2] = u;
+      };
+      slope(-W, D, W, D, rx, rz, -rx, rz);
+      slope(W, -D, -W, -D, -rx, -rz, rx, -rz);
+      slope(W, D, W, -D, rx, -rz, rx, rz);
+      slope(-W, -D, -W, D, -rx, rz, -rx, -rz);
+      M.fac0 = SKIN.dam;
+      M.colour(0xe8e2d4);
+      M.fac2 = 60;
+      quadL([-W, y, -D, W, y, -D, W, y, D, -W, y, D], 0, 0, W, D);
+      M.fac2 = 255;
+      if (near) {
+        const n = 1 + Math.floor(b.r(12) * 2.2);
+        for (let k = 0; k < n; k++) {
+          const px = (b.r(20 + k) - 0.5) * Math.max(1, rx * 2 + m * 0.7);
+          const pz = (b.r(30 + k) - 0.5) * Math.max(1, rz * 2 + m * 0.7);
+          const d = Math.min(1, Math.max(Math.abs(px) - rx, Math.abs(pz) - rz, 0) / m);
+          const yb = y + h * (1 - d) - 0.4;
+          M.colour(pick([0xc9b9a2, 0xb0593f, 0xd8d3c6], b.r(40 + k)));
+          M.fac0 = SKIN.sagir;
+          this._boxL(b, px - 0.35, px + 0.35, yb, yb + 1.5, pz - 0.3, pz + 0.3, 'fblrt');
+          M.colour(0x5a5650);
+          this._boxL(b, px - 0.42, px + 0.42, yb + 1.5, yb + 1.6, pz - 0.37, pz + 0.37, 'fblrt');
+        }
+        if (b.r(13) < 0.6) this._dish(b, (b.r(14) - 0.5) * hw, y + h * 0.75, (b.r(15) - 0.5) * hd);
+      }
+      return;
+    }
+    // flat, behind a parapet
+    M.fac0 = SKIN.dam;
+    M.colour(b.kind === KIND.sanayi ? 0xb7bcbd : 0xb1aa9c);
+    const ph = b.kind === KIND.kulube ? 0.1 : 0.85;
+    const y = near ? top - ph : top;
+    quadL([-hw, y, hd, hw, y, hd, hw, y, -hd, -hw, y, -hd], 0, 0, hw * 0.6, hd * 0.6);
+    if (!near) return;
+    M.colour(b.tint, 0.85);
+    const t = 0.22;
+    for (let f = 0; f < 4; f++) {
+      // inside of the parapet, and its coping
+      const F = FACES[f](hw, hd);
+      const [bx, bz, ax, az, ox, oz, sp] = F;
+      const p = (u, o) => [bx + ax * u + ox * o, bz + az * u + oz * o];
+      const [x0, z0] = p(t, -t); const [x1, z1] = p(sp - t, -t);
+      const [x2, z2] = p(0, 0); const [x3, z3] = p(sp, 0);
+      quadL([x1, y, z1, x0, y, z0, x0, top, z0, x1, top, z1], 0, 0, sp / 3, 0.3);
+      quadL([x2, top, z2, x3, top, z3, x1, top, z1, x0, top, z0], 0, 0, sp / 3, 0.1);
+    }
+    if (hw < 3 || hd < 3 || b.kind === KIND.kulube) return;
+    // stair head, water tanks, a solar heater
+    M.fac0 = SKIN.sagir;
+    const sx = (b.r(16) - 0.5) * (hw - 1.8);
+    const sz = (b.r(17) - 0.5) * (hd - 1.8);
+    M.colour(b.tint, 0.95);
+    this._boxL(b, sx - 1.5, sx + 1.5, y, y + 2.5, sz - 1.4, sz + 1.4, 'fblrt');
+    for (let k = 0; k < 1 + b.r(18) * 3; k++) {
+      const tx = (b.r(50 + k) - 0.5) * (hw * 2 - 3);
+      const tz = (b.r(60 + k) - 0.5) * (hd * 2 - 3);
+      M.colour(b.r(70 + k) > 0.45 ? 0xe4e2da : 0x33373d);
+      M.fac0 = SKIN.dam;
+      M.column(b.wx(tx, tz), y, b.wz(tx, tz), 0.62, 0.6, 1.3, 7, true);
+    }
+    if (b.r(19) < 0.45) {
+      const tx = (b.r(80) - 0.5) * hw; const tz = (b.r(81) - 0.5) * hd;
+      M.colour(0x1a2740);
+      quadL([tx - 1.3, y + 0.25, tz + 0.7, tx + 1.3, y + 0.25, tz + 0.7, tx + 1.3, y + 1.15, tz - 0.5, tx - 1.3, y + 1.15, tz - 0.5], 0, 0, 0.5, 0.5);
+      M.colour(0xd6d8d8);
+      this._boxL(b, tx - 1.2, tx + 1.2, y + 1.1, y + 1.55, tz - 0.9, tz - 0.45, 'fblrt');
+    }
+    if (b.r(21) < 0.5) this._dish(b, (b.r(22) - 0.5) * hw, y + 0.9, (b.r(23) - 0.5) * hd);
+  }
+
+  _boxL(b, x0, x1, y0, y1, z0, z1, sides) { M.box(b.x, b.z, b.rot, x0, x1, y0, y1, z0, z1, sides, 0.3); }
+
+  /** A satellite dish, all of them looking the same way: south-south-east. */
+  _dish(b, lx, y, lz) {
+    const x = b.wx(lx, lz);
+    const z = b.wz(lx, lz);
+    const keep = M.fac0;
+    M.fac0 = SKIN.dam;
+    M.colour(0x8b8d8f);
+    M.column(x, y - 0.9, z, 0.04, 0.04, 1.2, 4);
+    M.colour(0xe6e5df);
+    const d = [0.35, 0.55, 0.76];                 // towards the satellite
+    const r = [0.91, 0, -0.42];
+    const up = [d[1] * r[2] - d[2] * r[1], d[2] * r[0] - d[0] * r[2], d[0] * r[1] - d[1] * r[0]];
+    for (const sd of [1, -1]) {
+      const m = M.vert(x - d[0] * 0.14, y + 0.35 - d[1] * 0.14, z - d[2] * 0.14, d[0] * sd, d[1] * sd, d[2] * sd, 0.1, 0.1);
+      const n = 9;
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const c = Math.cos(a) * 0.45; const s = -Math.sin(a) * 0.45;
+        M.vert(x + r[0] * c + up[0] * s, y + 0.35 + up[1] * s, z + r[2] * c + up[2] * s, d[0] * sd, d[1] * sd, d[2] * sd, 0.2, 0.2);
+      }
+      for (let i = 0; i < n; i++) if (sd > 0) M.tri(m, m + i + 1, m + i + 2); else M.tri(m, m + i + 2, m + i + 1);
+    }
+    M.fac0 = keep;
+  }
+
+  /** Dome, drum and minaret, on the biggest piece of a mosque. */
+  _mosque(b) {
+    const m = Math.min(b.hw, b.hd);
+    if (!BLD.first[b.i] || m < 4.5) return;
+    const R = Math.min(m * 0.86, 13);
+    const y = b.top;
+    M.fac0 = SKIN.dam; M.fac2 = 255; M.fac3 = 0;
+    M.colour(b.tint);
+    M.column(b.x, y - 0.4, b.z, R * 1.03, R * 1.03, R * 0.24 + 0.4, 20);
+    M.colour(0x8f9ba0);
+    this._dome(b.x, y + R * 0.22, b.z, R, 18, 7);
+    M.colour(0xd8b04a);
+    M.column(b.x, y + R * 0.98, b.z, 0.16, 0.05, 1.6, 5);
+    if (m < 6 && b.r(24) < 0.4) return;
+    const two = m > 15 || (m > 11 && b.r(25) < 0.4);
+    const H = Math.min(46, 22 + m * 1.5 + b.r(26) * 5);
+    for (const sd of two ? [-1, 1] : [b.r(27) < 0.5 ? -1 : 1]) {
+      const lx = sd * (b.hw + 0.4); const lz = b.hd * 0.86;
+      const x = b.wx(lx, lz); const z = b.wz(lx, lz);
+      const g = b.lo - 0.5;
+      M.fac0 = SKIN.dam;
+      M.colour(0xe9e3d3);
+      M.column(x, g, z, 1.75, 1.75, 7.5, 8);
+      M.column(x, g + 7.5, z, 1.75, 1.15, 1.6, 8);
+      M.column(x, g + 9.1, z, 1.15, 1.02, H - 9.1, 12);
+      for (const k of H > 34 ? [0.66, 0.84] : [0.8]) {
+        M.column(x, g + H * k - 0.9, z, 1.05, 1.95, 0.9, 12);
+        M.column(x, g + H * k, z, 1.95, 1.95, 0.95, 12, true);
+      }
+      M.colour(0x76858c);
+      M.column(x, g + H, z, 1.3, 0.06, 5.4, 12);
+      M.colour(0xd8b04a);
+      M.column(x, g + H + 5.2, z, 0.1, 0.03, 1.3, 4);
+    }
+  }
+
+  _dome(x, y, z, r, seg, rings) {
+    const base = M.v;
+    for (let j = 0; j <= rings; j++) {
+      const p = (j / rings) * Math.PI / 2;
+      const cy = Math.sin(p); const cr = Math.cos(p);
+      for (let i = 0; i <= seg; i++) {
+        const a = (i / seg) * Math.PI * 2;
+        M.vert(x + Math.cos(a) * cr * r, y + cy * r, z + Math.sin(a) * cr * r, Math.cos(a) * cr, cy, Math.sin(a) * cr, i / seg * 6, j / rings * 2);
+      }
+    }
+    for (let j = 0; j < rings; j++) {
+      for (let i = 0; i < seg; i++) {
+        const a = base + j * (seg + 1) + i;
+        M.face(a + 1, a, a + seg + 1, a + seg + 2);
+      }
+    }
+  }
 
   /**
-   * @param {(t:number, y:number)=>number[]} at point on the wall, `t` running
-   *   0..1 along it in the direction the texture runs
+   * One building's walls. With `item`, the foot of each wall is laid out in
+   * cells that can be knocked out later, and what is where is noted down.
    */
-  const face = (index, n, uSpan, at) => {
-    const cols = Math.max(1, Math.round(uSpan * texW / CELL_W));
-    // texW/texH/v0 let the brick layer map the same facade onto its bricks
-    const rec = { face: index, cols, rows, bandH, cells: [], upper: null, hw, hd, texW, texH, v0 };
+  _walls(b, item) {
+    M.fac1 = b.seed;
+    for (let f = 0; f < 4; f++) {
+      const how = this._backing(b, f);
+      if (how === 'hidden') continue;
+      const F = FACES[f](b.hw, b.hd);
+      const span = F[6];
+      const bays = Math.max(1, Math.round(span / BAY));
+      const bw = span / bays;
+      const front = f === b.face;
+      const skin = how === 'blind' ? SKIN.sagir : b.skin;
+      const [gA, gB] = b.ends[f];
+      const foot = Math.min(gA, gB) - 0.35;
+      const shop = b.shops && front;
+      const vAt = (y) => b.v0 + (y - b.bodyY) / FLOOR;
+      const u0 = skin === SKIN.camli ? b.u0 & 2 : b.u0;
+      M.colour(b.tint);
+      M.fac3 = 0;
 
-    // the reachable band, bottom row first
-    for (let r = 0; r < rows; r++) {
-      const y0 = (bandH * r) / rows;
-      const y1 = (bandH * (r + 1)) / rows;
-      for (let c = 0; c < cols; c++) {
-        const t0 = c / cols;
-        const t1 = (c + 1) / cols;
-        const start = quad(
-          at(t0, y0), at(t1, y0), at(t1, y1), at(t0, y1), n,
-          t0 * uSpan, t1 * uSpan,
-          v0 + (y0 / h) * (v1 - v0), v0 + (y1 / h) * (v1 - v0)
-        );
-        rec.cells.push(start);
-      }
-    }
-
-    // everything above it, in one piece
-    if (h > bandH + 0.05) {
-      rec.upper = quad(
-        at(0, bandH), at(1, bandH), at(1, h), at(0, h), n,
-        0, uSpan,
-        v0 + (bandH / h) * (v1 - v0), v1
-      );
-    }
-    walls.push(rec);
-  };
-
-  face(0, [0, 0, 1], uW, (t, y) => [-hw + t * w, y, hd]);
-  face(1, [0, 0, -1], uW, (t, y) => [hw - t * w, y, -hd]);
-  face(2, [1, 0, 0], uD, (t, y) => [hw, y, hd - t * d]);
-  face(3, [-1, 0, 0], uD, (t, y) => [-hw, y, -hd + t * d]);
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.userData.walls = walls;
-  return geo;
-}
-
-function colouredGeo(geo, colour) {
-  const c = new THREE.Color(colour);
-  const arr = new Float32Array(geo.attributes.position.count * 3);
-  for (let i = 0; i < geo.attributes.position.count; i++) {
-    arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-/**
- * Fills the blocks along every street with Ankara-style apartment stock:
- * 4-10 storey blocks with balconies and ground-floor shops on the main roads,
- * low pitched-roof houses on the steeper slopes.
- */
-export function buildBuildings(network, ground, colliders) {
-  const rng = makeRng(776655);
-  // Where every building's walls end up. `wallBox` lays down four quads of
-  // four vertices in a fixed order, so a single face can be found and taken
-  // out later. The mesh a wall lands in is not known until the tiling runs,
-  // so what is remembered here is the geometry's place in the source list.
-  const breakables = [];
-  const track = (bucket, list, geo) => {
-    list.push(geo);
-    return list.length - 1;
-  };
-  const group = new THREE.Group();
-  group.name = 'buildings';
-
-  const facadeGeos = {};
-  for (const k of FACADE_KEYS) facadeGeos[k] = [];
-  const shopGeos = [];
-  const roofGeos = [];
-  const detailGeos = [];
-  const balconies = [];
-
-  const placed = [];
-  const placedCells = new Map();
-  const PCELL = 26;
-  const cellKey = (x, z) => Math.floor(x / PCELL) * 100003 + Math.floor(z / PCELL);
-
-  const tooClose = (x, z, r) => {
-    const gx = Math.floor(x / PCELL);
-    const gz = Math.floor(z / PCELL);
-    for (let ix = gx - 1; ix <= gx + 1; ix++) {
-      for (let iz = gz - 1; iz <= gz + 1; iz++) {
-        const arr = placedCells.get(ix * 100003 + iz);
-        if (!arr) continue;
-        for (const p of arr) {
-          if (Math.hypot(p.x - x, p.z - z) < p.r + r) return true;
+      let from = foot;
+      if (shop) {
+        const y0 = b.floorY - 0.02;
+        if (y0 - foot > 0.05) {
+          M.fac0 = SKIN.sagir;
+          this._wall(b, F, 0, span, foot, y0, 0, 0, bays, 0, (y0 - foot) / FLOOR, 120, 140);
         }
+        M.fac0 = b.shopSkin; M.fac3 = 1;
+        if (item) this._band(b, item, F, f, y0, b.bodyY, SKINS[b.shopSkin].key, bays, bw, b.u0, b.shopRow, SHOP_H, gA, gB);
+        else this._wall(b, F, 0, span, y0, b.bodyY, 0, b.u0, b.u0 + bays, b.shopRow, b.shopRow + 1, 190, 225);
+        M.fac3 = 0;
+        from = b.bodyY;
+        if (item) {
+          // the ledge over the shops
+          M.fac0 = SKIN.dam; M.colour(0xa9a59b);
+          const o = 0.75;
+          const p = (u, k) => [b.wx(F[0] + F[2] * u + F[4] * k, F[1] + F[3] * u + F[5] * k), b.wz(F[0] + F[2] * u + F[4] * k, F[1] + F[3] * u + F[5] * k)];
+          const [ax, az] = p(-0.1, 0); const [bx, bz] = p(span + 0.1, 0); const [cx, cz] = p(span + 0.1, o); const [dx, dz] = p(-0.1, o);
+          const y1 = b.bodyY + 0.02; const y2 = y1 - 0.24;
+          M.fac2 = 255; M.quad(dx, y1, dz, cx, y1, cz, bx, y1, bz, ax, y1, az, 0, 0, bays, 0.2);
+          M.fac2 = 200; M.quad(dx, y2, dz, cx, y2, cz, cx, y1, cz, dx, y1, dz, 0, 0, bays, 0.1);
+          M.fac2 = 60; M.quad(ax, y2, az, bx, y2, bz, cx, y2, cz, dx, y2, dz, 0, 0, bays, 0.2);
+          M.colour(b.tint);
+        }
+      } else if (item) {
+        const bandTop = Math.min(b.top, foot + BAND_H + Math.min(3, Math.abs(gA - gB)));
+        M.fac0 = skin;
+        this._band(b, item, F, f, foot, bandTop, SKINS[skin].key, bays, bw, u0, vAt(foot), FLOOR, gA, gB);
+        from = bandTop;
+      }
+      M.fac0 = skin;
+      const ao0 = item ? 168 : 110;
+      if (b.top - from > 0.05) this._wall(b, F, 0, span, from, b.top, 0, u0, u0 + bays, vAt(from), vAt(b.top), ao0, 255);
+
+      // glazed bays hang over the street from the first floor up
+      if (skin === SKIN.camli && (front || (f ^ 1) === b.face) && b.body > 1) {
+        const y0 = b.shops ? b.bodyY : b.bodyY + FLOOR;
+        const reach = front ? 1.1 : 0.7;
+        for (let k = 0; k < bays; k++) {
+          if (((u0 + k) & 1) === 0 || y0 > b.top - 2) continue;
+          this._oriel(b, F, k * bw + 0.1, (k + 1) * bw - 0.1, y0, b.top - 0.05, reach, u0 + k, u0 + k + 1, vAt(y0), vAt(b.top - 0.05));
+        }
+      } else if (item && QUALITY.balconies && b.body > 1 && how === 'open' && (front || (f ^ 1) === b.face) &&
+        (b.kind === KIND.apartman || (b.kind === KIND.ev && b.body > 1)) && b.r(28) < 0.9) {
+        this._balconies(b, F, bays, bw, front);
       }
     }
-    return false;
-  };
-
-  const remember = (x, z, r) => {
-    const k = cellKey(x, z);
-    let arr = placedCells.get(k);
-    if (!arr) placedCells.set(k, (arr = []));
-    arr.push({ x, z, r });
-  };
-
-  const inLandmark = (x, z) =>
-    LANDMARKS.some((l) => Math.hypot(x - l.x, z - l.z) < l.radius);
-
-  // How tall the neighbourhood builds. Ankara is not one blob: each district
-  // has its own core that tapers off into empty hillside, so height follows
-  // the distance to the nearest built-up area rather than to the map centre.
-  const density = (x, z) => {
-    let best = 0;
-    for (const g of DISTRICT_GRIDS) {
-      const dx = Math.abs(x - g.x) / (g.w * 0.5 + 340);
-      const dz = Math.abs(z - g.z) / (g.h * 0.5 + 340);
-      const d = Math.max(dx, dz);
-      if (d >= 1) continue;
-      // the middle of a district is solid, the fringe thins out
-      best = Math.max(best, 1 - d * d);
-    }
-    return best;
-  };
-
-  const mtx = new THREE.Matrix4();
-  const rotM = new THREE.Matrix4();
-  const posM = new THREE.Matrix4();
-  let count = 0;
-  const MAX = QUALITY.buildings;
-
-  // Shuffled, so the budget spreads over the whole city instead of being
-  // spent entirely on whichever district happens to be first in the list.
-  const order = network.edges.map((e, i) => i);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
   }
 
-  for (const ei of order) {
-    const edge = network.edges[ei];
-    if (count >= MAX) break;
-    if (edge.type === 'highway') continue;
-    const hw = edge.width * 0.5;
-    const walk = edge.major ? 4.0 : 3.0;
-    const cum = edge.cum;
-    const total = edge.length;
-    if (total < 26) continue;
+  _balconies(b, F, bays, bw, front) {
+    const cols = bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [b.r(29) < 0.5 ? 0 : bays - 1] : [1, bays - 2];
+    if (!front && cols.length > 1) cols.length = 1;
+    const [bx, bz, ax, az, ox, oz] = F;
+    const d = front ? BALC_D : 1.0;
+    const glass = b.r(31) < 0.3;
+    const tone = pick([0xf1ede2, 0xe3ddd0, b.tint, b.tint, 0xcfcabd], b.r(32));
+    M.fac3 = 0;
+    for (let k = b.shops ? 0 : 1; k < b.body; k++) {
+      const y = b.bodyY + k * FLOOR;
+      for (const c of cols) {
+        const u0 = c * bw + 0.12;
+        const u1 = (c + 1) * bw - 0.12;
+        const P = (u, o, yy) => [b.wx(bx + ax * u + ox * o, bz + az * u + oz * o), yy, b.wz(bx + ax * u + ox * o, bz + az * u + oz * o)];
+        const q = (p0, p1, p2, p3, w, h) => M.quad(...p0, ...p1, ...p2, ...p3, 0, 0, w, h);
+        M.fac0 = SKIN.dam;
+        M.colour(0xc9c4b8);
+        M.fac2 = 230;
+        q(P(u0, d, y + 0.02), P(u1, d, y + 0.02), P(u1, 0, y + 0.02), P(u0, 0, y + 0.02), 1, 0.4);
+        M.fac2 = 70;
+        q(P(u0, 0, y - 0.16), P(u1, 0, y - 0.16), P(u1, d, y - 0.16), P(u0, d, y - 0.16), 1, 0.4);
+        if (glass) M.colour(0x9fb4bb); else M.colour(tone);
+        M.fac2 = 240;
+        const t = y + 0.98;
+        q(P(u0, d, y - 0.16), P(u1, d, y - 0.16), P(u1, d, t), P(u0, d, t), 1, 0.35);
+        q(P(u0, 0, y - 0.16), P(u0, d, y - 0.16), P(u0, d, t), P(u0, 0, t), 0.4, 0.35);
+        q(P(u1, d, y - 0.16), P(u1, 0, y - 0.16), P(u1, 0, t), P(u1, d, t), 0.4, 0.35);
+        M.fac2 = 150;
+        q(P(u1, d - 0.1, y), P(u0, d - 0.1, y), P(u0, d - 0.1, t), P(u1, d - 0.1, t), 1, 0.35);
+        M.colour(0x6d7073);
+        M.fac2 = 255;
+        q(P(u0, d + 0.02, t), P(u1, d + 0.02, t), P(u1, d - 0.12, t), P(u0, d - 0.12, t), 1, 0.05);
+      }
+    }
+  }
 
-    const at = (s) => {
-      let i = 1;
-      while (i < cum.length - 1 && cum[i] < s) i++;
-      const t = (s - cum[i - 1]) / Math.max(1e-4, cum[i] - cum[i - 1]);
-      const a = edge.path[i - 1];
-      const b = edge.path[i];
-      let dx = b.x - a.x;
-      let dz = b.z - a.z;
-      const len = Math.hypot(dx, dz) || 1;
-      dx /= len; dz /= len;
-      return {
-        x: a.x + (b.x - a.x) * t,
-        z: a.z + (b.z - a.z) * t,
-        dx, dz, rx: dz, rz: -dx
-      };
+  /** The stretch of wall a car can reach, two rows of cells. */
+  _band(b, item, F, f, y0, y1, bucket, bays, bw, u0, v0, unit, gA, gB) {
+    const span = F[6];
+    const cols = Math.max(1, Math.round(span / CELL_W));
+    const h = y1 - y0;
+    const rows = h > 1.2 ? 2 : 1;
+    const rec = {
+      face: f, cols, rows, bandH: h, cells: [], hw: b.hw, hd: b.hd,
+      // skin coordinates of the wall's bottom left corner and what it repeats over
+      texW: bw * 4, texH: unit * 4, u0: u0 / 4, v0: v0 / 4,
+      baseY: y0 - item.y, g0: gA - y0, g1: gB - y0, bucket, tint: b.tint, seed: b.seed, shop: M.fac3
     };
-
-    for (let side = -1; side <= 1; side += 2) {
-      let s = randRange(rng, 10, 24);
-      while (s < total - 12 && count < MAX) {
-        const p = at(s);
-        const dens = density(p.x, p.z);
-        // motorways crossing the hills between districts stay empty
-        if (dens < 0.05 || rng() > 0.25 + dens * 0.9) { s += 30; continue; }
-
-        // ---- pick a footprint --------------------------------------------
-        const wide = rng() < 0.35 + dens * 0.3;
-        const w = wide ? randRange(rng, 16, 26) : randRange(rng, 10, 16);
-        const depth = randRange(rng, 11, 17);
-        const setback = randRange(rng, 1.5, 5.5);
-        const offset = hw + 0.4 + walk + setback + depth / 2;
-
-        const cx = p.x + p.rx * side * offset;
-        const cz = p.z + p.rz * side * offset;
-        const step = w + randRange(rng, 3, 9);
-
-        const ok =
-          Math.abs(cx) < MAP.half - 20 &&
-          Math.abs(cz) < MAP.half - 20 &&
-          !inLandmark(cx, cz) &&
-          !tooClose(cx, cz, Math.max(w, depth) * 0.52);
-
-        if (!ok) { s += step; continue; }
-
-        const near = network.nearestRoad(cx, cz);
-        if (!near || near.dist < near.halfWidth + 4.5) { s += step; continue; }
-        // metro piers and station stairs are already down; do not build over them
-        const facing = Math.atan2(p.dx, p.dz);
-        if (colliders.overlaps(cx, cz, w * 0.5, depth * 0.5, facing, 1.5)) { s += step; continue; }
-
-        const slope = ground.slopeAt(cx, cz, 8);
-        if (slope > 0.34) { s += step; continue; }
-
-        const gy = ground.heightAt(cx, cz);
-        const rot = Math.atan2(p.dx, p.dz);
-
-        rotM.makeRotationY(rot);
-        posM.makeTranslation(cx, gy, cz);
-        mtx.copy(posM).multiply(rotM);
-
-        // ---- low-rise house on the steeper, outer slopes -----------------
-        const lowRise = slope > 0.19 || dens < 0.22 || rng() < 0.08;
-
-        if (lowRise) {
-          const hh = randRange(rng, 3.2, 7.2);
-          const key = randPick(rng, FACADE_KEYS);
-          const body = wallBox(w * 0.7, hh, depth * 0.72, TEX_W, TEX_H);
-          body.applyMatrix4(mtx);
-          const bIdx = track(key, facadeGeos[key], body);
-          const houseWalls = body.userData.walls.map((rec) => ({
-            ...rec, geoIndex: bIdx, bucket: key
-          }));
-
-          // pitched roof
-          const roofH = randRange(rng, 1.6, 2.8);
-          const roof = new THREE.CylinderGeometry(0, 1, 1, 4, 1);
-          roof.scale((w * 0.7) / Math.SQRT2 * 1.06, roofH, (depth * 0.72) / Math.SQRT2 * 1.06);
-          roof.rotateY(Math.PI / 4);
-          roof.translate(0, hh + roofH / 2, 0);
-          roof.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(roof, rng() > 0.4 ? 0x9a4a35 : 0x7a5647));
-
-          breakables.push({
-            kind: 'bina', x: cx, y: gy, z: cz, rot,
-            detail: {
-              key, house: true, baseY: 0, top: hh, floors: Math.max(1, Math.round(hh / FLOOR)),
-              hw: (w * 0.7) / 2, hd: (depth * 0.72) / 2, street: side > 0 ? 3 : 2, shops: false
-            },
-            height: hh, hw: (w * 0.7) / 2, hd: (depth * 0.72) / 2,
-            wallW: w * 0.7, wallZ: 0, colour: 0xc2bcae,
-            walls: houseWalls, bucket: key,
-            box: colliders.add(cx, cz, (w * 0.7) / 2, (depth * 0.72) / 2, rot)
-          });
-          // the plot is levelled to the floor, not left as a slope under it
-          ground.addPad?.(cx, cz, (w * 0.7) / 2 + 0.4, (depth * 0.72) / 2 + 0.4, rot, gy);
-          remember(cx, cz, Math.max(w, depth) * 0.52);
-          placed.push({ x: cx, z: cz, w: w * 0.7, d: depth * 0.72, h: hh, rot });
-          count++;
-          s += step;
-          continue;
-        }
-
-        // ---- apartment block ---------------------------------------------
-        const maxFloors = edge.major ? 11 : 8;
-        const minFloors = edge.major ? 4 : 3;
-        let floors = Math.round(
-          minFloors + (maxFloors - minFloors) * dens * randRange(rng, 0.55, 1.15)
-        );
-        floors = clamp(floors, 2, 12);
-
-        const hasShops = (edge.major || edge.type === 'main') && rng() < 0.72;
-        const bodyH = floors * FLOOR;
-        const baseY = hasShops ? SHOP_H : 0;
-
-        // snap the plan to whole facade bays so windows line up
-        const wSnap = Math.max(BAY * 3, Math.round(w / BAY) * BAY);
-        const dSnap = Math.max(BAY * 3, Math.round(depth / BAY) * BAY);
-
-        const blockWalls = [];
-        if (hasShops) {
-          const shop = wallBox(wSnap + 0.7, SHOP_H, dSnap + 0.7, SHOP_TEX_W, SHOP_H);
-          shop.applyMatrix4(mtx);
-          const sIdx = track('shop', shopGeos, shop);
-          for (const rec of shop.userData.walls) {
-            blockWalls.push({ ...rec, geoIndex: sIdx, bucket: 'shop' });
-          }
-          // shop canopy
-          const canopy = new THREE.BoxGeometry(wSnap + 2.4, 0.28, dSnap + 2.4);
-          canopy.translate(0, SHOP_H + 0.14, 0);
-          canopy.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(canopy, 0x8d8b85));
-        }
-
-        const key = randPick(rng, FACADE_KEYS);
-        const body = wallBox(wSnap, bodyH, dSnap, TEX_W, TEX_H, rng() > 0.5 ? 0 : 0.5);
-        body.translate(0, baseY, 0);
-        body.applyMatrix4(mtx);
-        const bIdx = track(key, facadeGeos[key], body);
-        for (const rec of body.userData.walls) {
-          blockWalls.push({ ...rec, geoIndex: bIdx, bucket: key, baseY });
-        }
-
-        // roof slab
-        const slab = new THREE.BoxGeometry(wSnap + 0.5, 0.4, dSnap + 0.5);
-        slab.translate(0, baseY + bodyH + 0.2, 0);
-        slab.applyMatrix4(mtx);
-        roofGeos.push(slab);
-
-        // parapet
-        const topY = baseY + bodyH + 0.4;
-        const pH = 0.85;
-        const par = [
-          new THREE.BoxGeometry(wSnap + 0.5, pH, 0.25),
-          new THREE.BoxGeometry(wSnap + 0.5, pH, 0.25),
-          new THREE.BoxGeometry(0.25, pH, dSnap + 0.5),
-          new THREE.BoxGeometry(0.25, pH, dSnap + 0.5)
-        ];
-        par[0].translate(0, topY + pH / 2, dSnap / 2 + 0.12);
-        par[1].translate(0, topY + pH / 2, -dSnap / 2 - 0.12);
-        par[2].translate(wSnap / 2 + 0.12, topY + pH / 2, 0);
-        par[3].translate(-wSnap / 2 - 0.12, topY + pH / 2, 0);
-        par.forEach((g) => { g.applyMatrix4(mtx); detailGeos.push(colouredGeo(g, 0xb3aea3)); });
-
-        // rooftop clutter: water tanks, stair head, dishes, solar panels
-        const tanks = 1 + Math.floor(rng() * 3);
-        for (let t = 0; t < tanks; t++) {
-          const tr = randRange(rng, 0.5, 0.8);
-          const th = randRange(rng, 0.9, 1.5);
-          const g = new THREE.CylinderGeometry(tr, tr, th, 8);
-          g.translate(
-            randRange(rng, -wSnap / 2 + 1.5, wSnap / 2 - 1.5),
-            topY + th / 2,
-            randRange(rng, -dSnap / 2 + 1.5, dSnap / 2 - 1.5)
-          );
-          g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, rng() > 0.45 ? 0xe4e2da : 0x2f3238));
-        }
-        {
-          const sw = randRange(rng, 2.4, 3.4);
-          const g = new THREE.BoxGeometry(sw, 2.4, sw);
-          g.translate(randRange(rng, -2, 2), topY + 1.2, randRange(rng, -2, 2));
-          g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0xbfb9ac));
-        }
-        if (rng() > 0.5) {
-          const g = new THREE.SphereGeometry(0.55, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2);
-          g.rotateX(Math.PI * 0.85);
-          g.translate(randRange(rng, -wSnap / 3, wSnap / 3), topY + 0.9, randRange(rng, -dSnap / 3, dSnap / 3));
-          g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0xd8d5cc));
-        }
-        if (rng() > 0.72) {
-          const g = new THREE.BoxGeometry(2.6, 0.1, 1.5);
-          g.rotateX(-0.35);
-          g.translate(randRange(rng, -wSnap / 3, wSnap / 3), topY + 0.6, randRange(rng, -dSnap / 3, dSnap / 3));
-          g.applyMatrix4(mtx);
-          detailGeos.push(colouredGeo(g, 0x1d2a46));
-        }
-
-        // Balconies on the street side, stacked floor over floor in the same
-        // bays — corner pairs on a long front, one in the middle otherwise.
-        // Their own generator, so adding them moves nothing else in the city.
-        {
-          const brng = makeRng(4049 + count * 131);
-          if (QUALITY.balconies !== false && floors >= 3 && brng() < 0.82) {
-            const face = side > 0 ? 3 : 2;
-            const bays = Math.round(dSnap / BAY);
-            const ks = bays >= 5 && QUALITY.tier !== 'mobile' ? [1, bays - 1] : [Math.floor(bays / 2)];
-            const tint = BALCONY_TINTS[Math.floor(brng() * BALCONY_TINTS.length)];
-            const hwB = wSnap / 2;
-            const hdB = dSnap / 2;
-            const cs = Math.cos(rot);
-            const sn = Math.sin(rot);
-            for (let f = 1; f < floors; f++) {
-              for (const k of ks) {
-                const u = k * BAY;
-                const lx = face === 3 ? -hwB : hwB;
-                const lz = face === 3 ? -hdB + u : hdB - u;
-                balconies.push({
-                  x: cx + lx * cs + lz * sn,
-                  y: gy + baseY + f * FLOOR,
-                  z: cz - lx * sn + lz * cs,
-                  yaw: rot + (face === 3 ? -Math.PI / 2 : Math.PI / 2),
-                  tint
-                });
-              }
-            }
-          }
-        }
-
-        breakables.push({
-          kind: 'bina', x: cx, y: gy, z: cz, rot,
-          detail: {
-            key, house: false, baseY, top: baseY + bodyH, floors,
-            hw: wSnap / 2, hd: dSnap / 2, street: side > 0 ? 3 : 2, shops: hasShops
-          },
-          height: baseY + bodyH, hw: wSnap / 2, hd: dSnap / 2,
-          wallW: wSnap, wallZ: 0, colour: 0xb9b3a6,
-          walls: blockWalls,
-          box: colliders.add(cx, cz, wSnap / 2, dSnap / 2, rot)
-        });
-        ground.addPad?.(cx, cz, wSnap / 2 + (hasShops ? 0.75 : 0.4), dSnap / 2 + (hasShops ? 0.75 : 0.4), rot, gy);
-        remember(cx, cz, Math.max(wSnap, dSnap) * 0.52);
-        placed.push({ x: cx, z: cz, w: wSnap, d: dSnap, h: baseY + bodyH, rot });
-        count++;
-        s += step;
+    for (let r = 0; r < rows; r++) {
+      const ya = y0 + (h * r) / rows;
+      const yb = y0 + (h * (r + 1)) / rows;
+      for (let c = 0; c < cols; c++) {
+        const a = (span * c) / cols;
+        const z = (span * (c + 1)) / cols;
+        rec.cells.push(this._wall(b, F, a, z, ya, yb, 0, u0 + a / bw, u0 + z / bw,
+          v0 + (ya - y0) / unit, v0 + (yb - y0) / unit, r ? 140 : 105, r || rows === 1 ? 168 : 140));
       }
     }
+    item.walls.push(rec);
   }
 
-  // ---------------------------------------------------------------- meshes
-  const sets = {};
-  const addMerged = (geos, mat, name) => {
-    const set = mergeByTile(geos, mat, name);
-    group.add(set.group);
-    return set;
-  };
+  // --------------------------------------------------------------- squares
 
-  const facadeMats = [];
-  FACADE_KEYS.forEach((key, i) => {
-    const tex = facadeTexture(key, i);
-    const mat = new THREE.MeshStandardMaterial({
-      map: tex.map,
-      emissiveMap: tex.emissiveMap,
-      emissive: new THREE.Color(0x000000),
-      emissiveIntensity: 1,
-      roughness: 0.9,
-      metalness: 0.02
-    });
-    facadeMats.push(mat);
-    sets[key] = addMerged(facadeGeos[key], mat, `facade-${key}`);
-  });
+  _mesh(name, shadow) {
+    const geo = M.build();
+    if (!geo) return null;
+    const mesh = new THREE.Mesh(geo, this.material);
+    mesh.name = name;
+    mesh.matrixAutoUpdate = false;
+    mesh.receiveShadow = true;
+    mesh.castShadow = shadow;
+    this.group.add(mesh);
+    return mesh;
+  }
 
-  const shopTex = shopTexture(2);
-  const shopMat = new THREE.MeshStandardMaterial({
-    map: shopTex.map,
-    emissiveMap: shopTex.emissiveMap,
-    emissive: new THREE.Color(0x000000),
-    roughness: 0.75,
-    metalness: 0.05
-  });
-  sets.shop = addMerged(shopGeos, shopMat, 'shops');
-
-  sets.roof = addMerged(
-    roofGeos,
-    new THREE.MeshStandardMaterial({ map: roofTexture(), roughness: 0.95 }),
-    'roofs'
-  );
-  sets.detail = addMerged(
-    detailGeos,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
-    'roof-details'
-  );
-
-  if (balconies.length) {
-    const tint = new THREE.Color();
-    sets.balconies = instanceByTile(
-      balconies,
-      balconyGeometry(),
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 }),
-      'balconies',
-      (b, i, d) => {
-        d.position.set(b.x, b.y, b.z);
-        d.rotation.set(0, b.yaw, 0);
-        d.scale.set(1, 1, 1);
-        return tint.setHex(b.tint);
+  *_farTile(x0, z0, size) {
+    M.reset();
+    const parts = [];
+    const h = size / 2;
+    let n = 0;
+    for (let q = 0; q < 4; q++) {
+      const from = M.n;
+      const list = [];
+      buildingsIn(x0 + (q & 1) * h, z0 + (q >> 1) * h, x0 + (q & 1) * h + h, z0 + (q >> 1) * h + h, (i) => list.push(i));
+      for (const i of list) {
+        const b = this.spec(i);
+        this._walls(b, null);
+        this._roof(b, false);
+        if (b.kind === KIND.cami) this._mosque(b);
+        if (++n % 6 === 0) { yield; }
       }
-    );
-    for (const t of sets.balconies.tiles) t.mesh.receiveShadow = true;
-    group.add(sets.balconies.group);
+      parts.push([from, M.n - from]);
+    }
+    const mesh = this._mesh('binalar', false);
+    if (!mesh) return null;
+    mesh.userData.parts = parts;
+    this._dirty = true;
+    return mesh;
   }
 
-  // Resolve every wall to the tile mesh it ended up in and its offset there.
-  // A wall whose tile came out empty is simply not breakable.
-  for (const b of breakables) {
-    b.walls = b.walls.filter((w) => {
-      const at = sets[w.bucket]?.placed[w.geoIndex];
-      if (!at || !at.mesh) return false;
-      w.mesh = at.mesh;
-      // cell offsets were recorded relative to the wall box; shift them to
-      // where that box actually landed inside its tile's buffer
-      w.cells = w.cells.map((c) => at.start + c);
-      if (w.upper !== null) w.upper = at.start + w.upper;
-      w.start = w.cells[0];
-      return true;
-    });
-    b.mesh = b.walls[0]?.mesh ?? null;
+  *_nearTile(x0, z0, size) {
+    M.reset();
+    const list = [];
+    buildingsIn(x0, z0, x0 + size, z0 + size, (i) => list.push(i));
+    const items = [];
+    let n = 0;
+    for (const i of list) {
+      const b = this.spec(i);
+      const y = Math.min(...b.ends.flat()) - 0.35;
+      const tall = SKINS[b.skin].win && b.kind !== KIND.cami;
+      const item = {
+        kind: 'bina', index: i, x: b.x, y, z: b.z, rot: b.rot,
+        height: b.top - y, hw: b.hw, hd: b.hd, wallW: b.hw * 2, wallZ: 0, colour: b.tint, walls: [],
+        detail: tall ? {
+          skin: b.skin, tint: b.tint, house: b.pitched, baseY: b.bodyY - y, top: b.top - y, floors: b.body,
+          hw: b.hw, hd: b.hd, street: b.face, shops: b.shops, blind: [0, 1, 2, 3].map((f) => this._backing(b, f) !== 'open')
+        } : null
+      };
+      this._walls(b, item);
+      this._roof(b, true);
+      if (b.kind === KIND.cami) this._mosque(b);
+      items.push(item);
+      if (++n % 3 === 0) yield;
+    }
+    const mesh = this._mesh('binalar-yakin', true);
+    if (!mesh) return null;
+    for (const item of items) {
+      if (!item.walls.length) continue;
+      item.mesh = mesh;
+      for (const w of item.walls) w.mesh = mesh;
+      item.box = this.colliders.add(item.x, item.z, item.hw, item.hd, item.rot);
+      this.breakables.add(item);
+    }
+    mesh.userData.items = items;
+    this._dirty = true;
+    return mesh;
   }
 
-  return {
-    group,
-    count,
-    nightMaterials: [...facadeMats, shopMat],
-    // by the key each wall records, so the brick layer can wear the same skin
-    bucketMaterials: Object.fromEntries([...FACADE_KEYS.map((k, i) => [k, facadeMats[i]]), ['shop', shopMat]]),
-    materials: [...facadeMats, shopMat],
-    tileSets: Object.values(sets),
-    breakables: breakables.filter((b) => b.walls.length),
-    placed
-  };
+  _drop(mesh) {
+    for (const item of mesh.userData.items || []) {
+      if (item.box) this.colliders.remove(item.box);
+      this.breakables.remove(item);
+    }
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    this._dirty = true;
+  }
+
+  /** Stops far squares drawing what the near ones have taken over. */
+  refresh() {
+    if (!this._dirty) return;
+    this._dirty = false;
+    for (const { ix, iz, tile } of this.far.tiles.values()) {
+      if (!tile) continue;
+      const geo = tile.geometry;
+      const open = tile.userData.parts.filter((p, q) => p[1] && !this.near.get(ix * 2 + (q & 1), iz * 2 + (q >> 1)));
+      tile.visible = open.length > 0;
+      geo.clearGroups();
+      if (open.length === tile.userData.parts.filter((p) => p[1]).length) {
+        tile.material = this.material;
+        continue;
+      }
+      // neighbouring quarters go in one draw
+      let last = null;
+      for (const [s, c] of open) {
+        if (last && last[0] + last[1] === s) last[1] += c;
+        else { if (last) geo.addGroup(last[0], last[1], 0); last = [s, c]; }
+      }
+      if (last) geo.addGroup(last[0], last[1], 0);
+      tile.material = this._list ||= [this.material];
+    }
+  }
 }
+
+export { linear };

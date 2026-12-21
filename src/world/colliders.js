@@ -1,38 +1,58 @@
 /**
  * Static world collision: a uniform hash of oriented boxes (walls, buildings,
  * landmark volumes, street furniture) with a cheap push-out query.
+ *
+ * Boxes come and go with the squares of the city they belong to, so the hash
+ * holds the boxes themselves and each box can be taken out again.
  */
 const CELL = 28;
+const key = (ix, iz) => (ix + 1024) * 2048 + iz + 1024;
 
 export class ColliderGrid {
   constructor() {
-    this.items = [];
     this.cells = new Map();
+    this.size = 0;
   }
 
-  /** @param {number} cx @param {number} cz @param {number} hx half-size along local X
-   *  @param {number} hz half-size along local Z @param {number} rot yaw in radians */
+  _cells(box, fn) {
+    const { cx, cz, ex, ez } = box;
+    for (let ix = Math.floor((cx - ex) / CELL); ix <= Math.floor((cx + ex) / CELL); ix++) {
+      for (let iz = Math.floor((cz - ez) / CELL); iz <= Math.floor((cz + ez) / CELL); iz++) fn(key(ix, iz));
+    }
+  }
+
+  /**
+   * @param {number} cx @param {number} cz @param {number} hx half-size along local X
+   * @param {number} hz half-size along local Z
+   * @param {number} rot yaw in radians, turning the way `rotation.y` does
+   */
   add(cx, cz, hx, hz, rot = 0, solid = true) {
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
     const box = {
-      cx, cz, hx, hz,
-      cos: Math.cos(rot),
-      sin: Math.sin(rot),
-      radius: Math.hypot(hx, hz),
+      cx, cz, hx, hz, cos, sin,
+      ex: Math.abs(hx * cos) + Math.abs(hz * sin),
+      ez: Math.abs(hx * sin) + Math.abs(hz * cos),
       solid
     };
-    const id = this.items.length;
-    this.items.push(box);
-
-    const r = box.radius;
-    for (let ix = Math.floor((cx - r) / CELL); ix <= Math.floor((cx + r) / CELL); ix++) {
-      for (let iz = Math.floor((cz - r) / CELL); iz <= Math.floor((cz + r) / CELL); iz++) {
-        const k = ix * 100003 + iz;
-        let arr = this.cells.get(k);
-        if (!arr) this.cells.set(k, (arr = []));
-        arr.push(id);
-      }
-    }
+    this._cells(box, (k) => {
+      const arr = this.cells.get(k);
+      if (arr) arr.push(box); else this.cells.set(k, [box]);
+    });
+    this.size++;
     return box;
+  }
+
+  remove(box) {
+    this._cells(box, (k) => {
+      const arr = this.cells.get(k);
+      const i = arr ? arr.indexOf(box) : -1;
+      if (i < 0) return;
+      arr[i] = arr[arr.length - 1];
+      arr.pop();
+      if (!arr.length) this.cells.delete(k);
+    });
+    this.size--;
   }
 
   /**
@@ -46,8 +66,6 @@ export class ColliderGrid {
    * @returns {{x:number,z:number,nx:number,nz:number,depth:number,box:object}|null}
    */
   resolveCircle(x, z, radius, onFrail = null) {
-    const cx = Math.floor(x / CELL);
-    const cz = Math.floor(z / CELL);
     let px = x;
     let pz = z;
     let hitNx = 0;
@@ -55,18 +73,20 @@ export class ColliderGrid {
     let maxDepth = 0;
     let hitBox = null;
 
-    for (let ix = cx - 1; ix <= cx + 1; ix++) {
-      for (let iz = cz - 1; iz <= cz + 1; iz++) {
-        const arr = this.cells.get(ix * 100003 + iz);
+    const x1 = Math.floor((x + radius) / CELL);
+    const z1 = Math.floor((z + radius) / CELL);
+    for (let ix = Math.floor((x - radius) / CELL); ix <= x1; ix++) {
+      for (let iz = Math.floor((z - radius) / CELL); iz <= z1; iz++) {
+        const arr = this.cells.get(key(ix, iz));
         if (!arr) continue;
         for (let n = 0; n < arr.length; n++) {
-          const b = this.items[arr[n]];
+          const b = arr[n];
           if (!b.solid) continue;
           // to box space
           const dx = px - b.cx;
           const dz = pz - b.cz;
-          const lx = dx * b.cos + dz * b.sin;
-          const lz = -dx * b.sin + dz * b.cos;
+          const lx = dx * b.cos - dz * b.sin;
+          const lz = dx * b.sin + dz * b.cos;
 
           const ex = Math.abs(lx) - b.hx;
           const ez = Math.abs(lz) - b.hz;
@@ -127,8 +147,8 @@ export class ColliderGrid {
           if (b.frail && onFrail && onFrail(b, px, pz)) continue;
 
           // back to world space
-          const nx = nlx * b.cos - nlz * b.sin;
-          const nz = nlx * b.sin + nlz * b.cos;
+          const nx = nlx * b.cos + nlz * b.sin;
+          const nz = -nlx * b.sin + nlz * b.cos;
           px += nx * depth;
           pz += nz * depth;
           if (depth > maxDepth) {
@@ -147,15 +167,26 @@ export class ColliderGrid {
 
   /** True when a footprint of the given half-extents would overlap something. */
   overlaps(cx, cz, hx, hz, rot = 0, margin = 0) {
-    const radius = Math.hypot(hx, hz) + margin;
-    for (let ix = Math.floor((cx - radius) / CELL); ix <= Math.floor((cx + radius) / CELL); ix++) {
-      for (let iz = Math.floor((cz - radius) / CELL); iz <= Math.floor((cz + radius) / CELL); iz++) {
-        const arr = this.cells.get(ix * 100003 + iz);
-        if (!arr) continue;
-        for (let n = 0; n < arr.length; n++) {
-          const b = this.items[arr[n]];
-          const d = Math.hypot(b.cx - cx, b.cz - cz);
-          if (d < b.radius + radius) return true;
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    hx += margin;
+    hz += margin;
+    const ex = Math.abs(hx * c) + Math.abs(hz * s);
+    const ez = Math.abs(hx * s) + Math.abs(hz * c);
+    for (let ix = Math.floor((cx - ex) / CELL); ix <= Math.floor((cx + ex) / CELL); ix++) {
+      for (let iz = Math.floor((cz - ez) / CELL); iz <= Math.floor((cz + ez) / CELL); iz++) {
+        for (const b of this.cells.get(key(ix, iz)) || []) {
+          const dx = b.cx - cx;
+          const dz = b.cz - cz;
+          if (Math.abs(dx) > ex + b.ex || Math.abs(dz) > ez + b.ez) continue;
+          // separating axes: the two of each box
+          const cc = Math.abs(c * b.cos + s * b.sin);
+          const cs = Math.abs(c * b.sin - s * b.cos);
+          if (Math.abs(dx * c - dz * s) > hx + b.hx * cc + b.hz * cs) continue;
+          if (Math.abs(dx * s + dz * c) > hz + b.hx * cs + b.hz * cc) continue;
+          if (Math.abs(dx * b.cos - dz * b.sin) > b.hx + hx * cc + hz * cs) continue;
+          if (Math.abs(dx * b.sin + dz * b.cos) > b.hz + hx * cs + hz * cc) continue;
+          return true;
         }
       }
     }
