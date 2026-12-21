@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { QUALITY } from '../quality.js';
-import { facadePalette } from '../textures.js';
+import { SKINS, BAY, FLOOR } from './facades.js';
 import { makeRng } from '../util/math.js';
 
 /**
@@ -24,13 +24,6 @@ import { makeRng } from '../util/math.js';
  * Walls that have been struck are respected: nothing is hung over a stretch
  * of wall that has turned into bricks, so a sill never floats over a hole.
  */
-
-const BAY = 3.4;
-const FLOOR = 3.0;
-/** Where the painted window sits in its bay and floor (see facadeTexture). */
-const WIN_HALF = 1.0625;
-const WIN_BOTTOM = 0.75;
-const WIN_TOP = 2.53;
 
 const SILL = 0xdcd8d0;
 const CANOPY = 0xa8a49c;
@@ -226,10 +219,11 @@ function bytes(hex) {
 export function buildBlock(item) {
   const d = item.detail;
   if (!d) return null;
-  const pal = facadePalette(d.key);
-  const trim = new THREE.Color(pal.trim).lerp(new THREE.Color(0xffffff), 0.12).getHex();
-  const wall = new THREE.Color(pal.wall).multiplyScalar(0.93).getHex();
-  const rng = makeRng(9001 + (item.id ?? 0) * 17);
+  const win = SKINS[d.skin].win;
+  if (!win) return null;
+  const trim = new THREE.Color(d.tint).lerp(new THREE.Color(0xf4f0e6), 0.45).getHex();
+  const wall = new THREE.Color(d.tint).multiplyScalar(0.9).getHex();
+  const rng = makeRng(9001 + (item.index ?? 0) * 17);
 
   let nv = 0;
   let ni = 0;
@@ -321,6 +315,7 @@ export function buildBlock(item) {
   };
 
   for (let face = 0; face < 4; face++) {
+    if (d.blind[face]) continue;            // party wall, or built up against
     setFace(face);
     const span = f < 2 ? hw * 2 : hd * 2;
 
@@ -375,18 +370,20 @@ export function buildBlock(item) {
     if (!d.house) block(-0.1, span + 0.1, d.top - 0.38, d.top, 0, 0.12, trim, 'fb');
 
     // ---- windows --------------------------------------------------------
-    const bays = Math.floor((span + 0.01) / BAY);
+    const bays = Math.max(1, Math.round(span / BAY));
+    const bw = span / bays;
+    const half = win[0] * bw;
     const door = !d.house && !d.shops && f === d.street ? Math.floor(bays / 2) : -1;
     const startFloor = d.shops ? 0 : 0;
     for (let k = startFloor; k < d.floors; k++) {
       const yf = d.baseY + k * FLOOR;
-      const yb = yf + WIN_BOTTOM;
-      const yt = yf + WIN_TOP;
+      const yb = yf + win[1];
+      const yt = yf + win[2];
       if (yt > d.top - 0.15) break;
       for (let j = 0; j < bays; j++) {
-        const uc = j * BAY + BAY / 2;
-        const u0 = uc - WIN_HALF - 0.13;
-        const u1 = uc + WIN_HALF + 0.13;
+        const uc = (j + 0.5) * bw;
+        const u0 = uc - half - 0.13;
+        const u1 = uc + half + 0.13;
         if (u0 < pil + 0.02 || u1 > span - pil - 0.02) continue;
 
         if (k === 0 && j === door) {

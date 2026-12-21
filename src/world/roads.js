@@ -70,20 +70,13 @@ diffuseColor.rgb *= tarA.rgb * (0.75 + tarB.g * 2.1);`);
       const node = this.net.nodes[l.node];
       for (const id of node.edges) {
         const e = this.net.edges[id];
-        const d = this._mouth(node, e) + 3.2;
+        const d = (e.a === node.id ? e.mouthA : e.mouthB) + 3.2;
         if (e.length < d + 6) continue;
         const s = e.a === node.id ? d : e.length - d;
         if (!(by.get(id) || []).some((q) => Math.abs(q - s) < 24)) put(id, s);
       }
     }
     return by;
-  }
-
-  /** How far from a junction's middle an arm's own tarmac begins. */
-  _mouth(node, edge) {
-    let r = 0;
-    for (const id of node.edges) if (id !== edge.id) r = Math.max(r, this.net.edges[id].width * 0.5);
-    return r;
   }
 
   /**

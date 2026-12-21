@@ -22,6 +22,10 @@ const SPAWN_MIN = 65;
 const DETAIL_DIST = 95;
 /** And past this only the shape and the colour of one are left. */
 const BODY_DIST = 210;
+/** Parked cars this near are drawn as whole cars rather than shells. */
+const PARKED_REACH = QUALITY.tier === 'mobile' ? 22 : 46;
+const MAX_PARKED = QUALITY.tier === 'mobile' ? 8 : 26;
+const _parkedColour = new THREE.Color();
 const SPAWN_MAX = QUALITY.trafficSpawnMax;
 const DESPAWN = QUALITY.trafficSpawnMax + 100;
 
@@ -84,13 +88,13 @@ export class Traffic {
        * stay out of the shadow map altogether — measured at 127k triangles a
        * frame of shadow nobody could resolve.
        */
-      const paint = new THREE.InstancedMesh(parts.paint, paintMat, MAX_AGENTS);
+      const paint = new THREE.InstancedMesh(parts.paint, paintMat, MAX_AGENTS + MAX_PARKED);
       const paintFar = new THREE.InstancedMesh(parts.paint, paintMat, MAX_AGENTS);
-      const detail = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS) : null;
+      const detail = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS + MAX_PARKED) : null;
       const detailFar = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS) : null;
-      const glass = parts.glass ? new THREE.InstancedMesh(parts.glass, glassMat, MAX_AGENTS) : null;
+      const glass = parts.glass ? new THREE.InstancedMesh(parts.glass, glassMat, MAX_AGENTS + MAX_PARKED) : null;
       const glow = parts.glow ? new THREE.InstancedMesh(parts.glow, this.glowMaterial, MAX_AGENTS) : null;
-      const wheels = new THREE.InstancedMesh(parts.wheel, detailMat, MAX_AGENTS * 4);
+      const wheels = new THREE.InstancedMesh(parts.wheel, detailMat, (MAX_AGENTS + MAX_PARKED) * 4);
 
       for (const m of [paint, detail, glass, glow, wheels]) {
         if (!m) continue;
@@ -114,6 +118,9 @@ export class Traffic {
       });
     }
 
+    this.byId = Object.fromEntries(this.types.map((t) => [t.spec.id, t]));
+    this._parked = [];
+
     // weighted picker
     this._weights = [];
     let total = 0;
@@ -133,8 +140,15 @@ export class Traffic {
     return 0;
   }
 
+  /** Offsets are to the right of the way the car is heading. */
   _laneFor(edge) {
-    const perSide = edge.width >= 15 ? 2 : 1;
+    if (edge.oneway) {
+      // the whole width is ours: lanes from the right-hand kerb across
+      const n = Math.max(1, Math.round(edge.width / 3.6));
+      const idx = Math.min(n - 1, Math.floor(this.rng() * n));
+      return { lane: idx, offset: edge.width * 0.5 - (edge.width / n) * (idx + 0.5) };
+    }
+    const perSide = edge.width >= 13 ? 2 : 1;
     const laneW = edge.width / (2 * perSide);
     const idx = perSide > 1 ? (this.rng() > 0.55 ? 1 : 0) : 0;
     return { lane: idx, offset: laneW * (idx + 0.5) };
@@ -155,10 +169,12 @@ export class Traffic {
       const near = net.nearestRoad(px, pz);
       if (!near || near.dist > 30) continue;
       const edge = net.edges[near.edge];
-      if (!edge || edge.length < 26) continue;
+      if (!edge || edge.length < 26 || edge.tunnel) continue;
+      // most of the traffic is on the big streets
+      if (edge.minor && this.rng() < 0.45) continue;
 
       let s = clamp(near.s, 4, edge.length - 4);
-      const forward = this.rng() > 0.5;
+      const forward = edge.oneway || this.rng() > 0.5;
       if (!forward) s = edge.length - s;
       net.pointAlong(edge, s, forward, this._probe);
 
@@ -190,6 +206,7 @@ export class Traffic {
       agent.nudgeX = 0;
       agent.nudgeZ = 0;
       agent.stopped = 0;
+      agent.y = this._probe.y;
       this._place(agent);
       return true;
     }
@@ -213,7 +230,8 @@ export class Traffic {
     const tr = spec.width * 0.41;
     const h = (f, r) => this.world.ground.heightAt(
       agent.x + fwdX * wb * f + rightX * tr * r,
-      agent.z + fwdZ * wb * f + rightZ * tr * r
+      agent.z + fwdZ * wb * f + rightZ * tr * r,
+      p.y + 0.4
     );
     const fl = h(1, -1); const fr = h(1, 1);
     const rl = h(-1, -1); const rr = h(-1, 1);
@@ -237,6 +255,7 @@ export class Traffic {
       if (id === agent.edge.id && node.edges.length > 1) continue;
       const e = net.edges[id];
       const forward = e.a === nodeId;
+      if (e.oneway && !forward) continue;
       const p = forward ? e.path[0] : e.path[e.path.length - 1];
       const q = forward ? e.path[1] : e.path[e.path.length - 2];
       let dx = q.x - p.x;
@@ -250,6 +269,8 @@ export class Traffic {
     }
 
     if (!options.length) {
+      // a one-way street that ends where the map does
+      if (agent.edge.oneway) { this._retire(agent); return; }
       // dead end: turn around
       agent.forward = !agent.forward;
       agent.s = 0;
@@ -330,7 +351,7 @@ export class Traffic {
       if (remaining < 42) {
         const state = net.lightFor(nodeId, a.edge.id);
         if (state === 'red' || state === 'yellow') {
-          const stopLine = Math.max(0, remaining - (a.edge.width * 0.5 * 1.28 + 3.5));
+          const stopLine = Math.max(0, remaining - ((a.forward ? a.edge.mouthB : a.edge.mouthA) + 6.4));
           if (stopLine < 1.2) target = 0;
           else target = Math.min(target, Math.sqrt(2 * 3.4 * stopLine));
         } else {
@@ -534,6 +555,7 @@ export class Traffic {
     const dummy = this._dummy;
     const fx = focus?.x ?? 0;
     const fz = focus?.z ?? 0;
+    const parked = this.props ? this.props.closeCars(fx, fz, PARKED_REACH, MAX_PARKED, this._parked) : this._parked;
     const near2 = DETAIL_DIST * DETAIL_DIST;
     const mid2 = BODY_DIST * BODY_DIST;
 
@@ -585,6 +607,30 @@ export class Traffic {
       }
     }
 
+    // a parked car has its lights off
+    for (const t of this.types) t.moving = t.cursor;
+
+    // ---- and the ones left at the kerb, which are the same cars ---------
+    for (const c of parked) {
+      const t = this.byId[c.type];
+      if (!t) continue;
+      const i = t.cursor++;
+      dummy.matrix.fromArray(c.matrix);
+      t.paint.setMatrixAt(i, dummy.matrix);
+      t.paint.setColorAt(i, _parkedColour.setHex(c.it.colour));
+      if (t.detail) t.detail.setMatrixAt(i, dummy.matrix);
+      if (t.glass) t.glass.setMatrixAt(i, dummy.matrix);
+      const carMat = dummy.matrix.clone();
+      for (const w of t.parts.wheels) {
+        dummy.position.set(w.x, w.y, w.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        dummy.matrix.premultiply(carMat);
+        t.wheels.setMatrixAt(t.wheelCursor++, dummy.matrix);
+      }
+    }
+
     // ---- down the street: body and trim, no shadow ---------------------
     for (const a of this.agents) {
       if (!a.active) continue;
@@ -626,7 +672,7 @@ export class Traffic {
       if (t.detail) { t.detail.count = t.cursor; t.detail.instanceMatrix.needsUpdate = true; }
       if (t.detailFar) { t.detailFar.count = t.midCount; t.detailFar.instanceMatrix.needsUpdate = true; }
       if (t.glass) { t.glass.count = t.cursor; t.glass.instanceMatrix.needsUpdate = true; }
-      if (t.glow) { t.glow.count = t.cursor; t.glow.instanceMatrix.needsUpdate = true; }
+      if (t.glow) { t.glow.count = t.moving; t.glow.instanceMatrix.needsUpdate = true; }
       t.wheels.count = t.wheelCursor;
       t.wheels.instanceMatrix.needsUpdate = true;
     }

@@ -18,8 +18,8 @@ const PAINT = {
   yard: ['#8e897e', '#9a9487', '#84807a', '#a29a8b', '#8b8069', '#938d82', '#7c7a6a'],
   garden: '#6d7a48',
   green: {
-    park: '#5f8a42', cim: '#6e8f49', orman: '#53703a', mezarlik: '#617f4d',
-    saha: '#3f7f49', su: '#2f5b68', cali: '#7a8450', askeri: '#848356'
+    park: '#66793f', cim: '#76804a', orman: '#566039', mezarlik: '#636f47',
+    saha: '#4f7a4a', su: '#3a4f50', cali: '#7f8152', askeri: '#848356'
   },
   walk: '#99958b',
   tar: '#47494d',

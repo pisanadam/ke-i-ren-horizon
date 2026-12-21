@@ -57,6 +57,7 @@ function search(network, startNode, endNode) {
 
     for (const eid of network.nodes[cur.id].edges) {
       const e = network.edges[eid];
+      if (e.oneway && e.a !== cur.id) continue;
       const other = e.a === cur.id ? e.b : e.a;
       if (done[other]) continue;
       // time = length / speed, so a fast road is cheap per metre
@@ -76,24 +77,17 @@ function search(network, startNode, endNode) {
   return path.reverse();
 }
 
-/** The junction nearest a point, preferring one on the road under it. */
-function nearestNode(network, x, z) {
-  const near = network.nearestRoad(x, z);
-  if (near) {
-    const e = network.edges[near.edge];
-    const a = network.nodes[e.a];
-    const b = network.nodes[e.b];
-    const da = (a.x - x) ** 2 + (a.z - z) ** 2;
-    const db = (b.x - x) ** 2 + (b.z - z) ** 2;
-    return da < db ? e.a : e.b;
-  }
-  let best = -1;
-  let bestD = Infinity;
-  for (const nd of network.nodes) {
-    const d = (nd.x - x) ** 2 + (nd.z - z) ** 2;
-    if (d < bestD) { bestD = d; best = nd.id; }
-  }
-  return best;
+/**
+ * The junction to start from, or to end at: an end of the street under the
+ * point, and on a one-way street the end that can actually be driven to (or
+ * from). Junctions cut off from the rest of the city are passed over.
+ */
+function nearestNode(network, x, z, leaving) {
+  const at = network.snapToDrivable(x, z);
+  if (!at) return -1;
+  const e = network.edges[at.edge];
+  if (e.oneway) return leaving ? e.b : e.a;
+  return at.s < e.length / 2 ? e.a : e.b;
 }
 
 /**
@@ -102,8 +96,8 @@ function nearestNode(network, x, z) {
  *   `points` is the drawn polyline, `legs` the turn instructions.
  */
 export function findRoute(network, fromX, fromZ, toX, toZ) {
-  const a = nearestNode(network, fromX, fromZ);
-  const b = nearestNode(network, toX, toZ);
+  const a = nearestNode(network, fromX, fromZ, true);
+  const b = nearestNode(network, toX, toZ, false);
   if (a < 0 || b < 0) return null;
   if (a === b) {
     return {
@@ -120,6 +114,7 @@ export function findRoute(network, fromX, fromZ, toX, toZ) {
   const legs = [];
   let total = 0;
   let heading = null;
+  let street = '';
 
   for (let i = 0; i < nodes.length - 1; i++) {
     const from = network.nodes[nodes[i]];
@@ -129,6 +124,7 @@ export function findRoute(network, fromX, fromZ, toX, toZ) {
     for (const eid of from.edges) {
       const e = network.edges[eid];
       if (e.a !== to.id && e.b !== to.id) continue;
+      if (e.oneway && e.a !== from.id) continue;
       if (!edge || e.length < edge.length) edge = e;
     }
     if (!edge) continue;
@@ -145,8 +141,12 @@ export function findRoute(network, fromX, fromZ, toX, toZ) {
       let turn = 'straight';
       if (delta > 0.45) turn = delta > 1.9 ? 'sharp-left' : 'left';
       else if (delta < -0.45) turn = delta < -1.9 ? 'sharp-right' : 'right';
-      legs.push({ x: from.x, z: from.z, turn, name: edge.name || '', s: total - edge.length });
+      // a junction you sail straight through on the same street is not news
+      if (turn !== 'straight' || (edge.name && edge.name !== street)) {
+        legs.push({ x: from.x, z: from.z, turn, name: edge.name || '', s: total - edge.length });
+      }
     }
+    street = edge.name;
     const last = path[path.length - 1];
     const prev = path[path.length - 2] || path[0];
     heading = Math.atan2(last.x - prev.x, last.z - prev.z);

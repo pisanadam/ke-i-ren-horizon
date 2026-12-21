@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { LANDMARKS, TELEFERIK } from './mapData.js';
-import { flagTexture, signTexture } from '../textures.js';
-import { makeRng, randRange, lerp } from '../util/math.js';
+import { LANDMARKS, METRO_LINES, TELEFERIK } from './mapData.js';
+import { BLD } from './cityData.js';
+import { buildingsIn } from './ground.js';
+import { reserve } from './reserve.js';
+import { flagTexture } from '../textures.js';
+import { lerp } from '../util/math.js';
 
 /**
- * The buildings that make the district recognisable: Estergon Kalesi on its
- * hill, the cable car that runs from it across the valley, Etlik City
- * Hospital, the town hall, Atapark mosque, Aktepe stadium, the botanical
- * garden, the metro entrance and a handful of everyday civic buildings.
+ * The things in the district that are not buildings on a footprint: Estergon
+ * Kalesi on its hill, the cable car over the valley and the stairs down to
+ * the metro.
  */
 
 const COL = {
@@ -40,13 +42,14 @@ function tint(geo, colour) {
 
 /** Small builder that accumulates tinted geometry in world space. */
 class Kit {
-  constructor(origin, rot) {
+  constructor(origin, rot, size = 1) {
     this.solid = [];
     this.glass = [];
     this.glow = [];
     this.m = new THREE.Matrix4()
       .makeTranslation(origin.x, origin.y, origin.z)
-      .multiply(new THREE.Matrix4().makeRotationY(rot));
+      .multiply(new THREE.Matrix4().makeRotationY(rot))
+      .multiply(new THREE.Matrix4().makeScale(size, size, size));
   }
 
   _place(geo, x, y, z, rotY = 0, bucket = 'solid', colour = COL.stone) {
@@ -92,10 +95,10 @@ function crenellate(kit, cx, cz, length, height, thickness, rotY, colour) {
 }
 
 // ---------------------------------------------------------------- ESTERGON
-function estergon(kit) {
+function estergon(kit, deep = 3) {
   const R = 34;
   // rock plinth
-  kit.cyl(R + 5, R + 9, 7, 12, 0, -2, 0, COL.stoneDark);
+  kit.cyl(R + 5, R + 9, 4 + deep, 12, 0, 1.5 - (4 + deep) / 2, 0, COL.stoneDark);
   kit.cyl(R + 2, R + 4, 2.2, 12, 0, 2.2, 0, COL.stone);
 
   // curtain wall — a square with round corner towers
@@ -154,473 +157,156 @@ function estergon(kit) {
   };
 }
 
-// ---------------------------------------------------------------- HOSPITAL
-function hospital(kit) {
-  // podium
-  kit.box(120, 9, 62, 0, 4.5, 0, COL.white);
-  kit.box(122, 1.2, 64, 0, 9.6, 0, COL.concrete);
-
-  // three ward towers
-  const towers = [-40, 0, 40];
-  towers.forEach((tx, i) => {
-    const h = 34 + i * 6;
-    kit.box(26, h, 26, tx, 9 + h / 2, -6, COL.white);
-    // glazed stair core
-    kit.box(6, h, 6.4, tx + 13.4, 9 + h / 2, -6, COL.glassTint, 0, 'glass');
-    // window bands
-    for (let f = 1; f < Math.floor(h / 3.6); f++) {
-      kit.box(26.4, 1.7, 26.4, tx, 9 + f * 3.6, -6, COL.glassTint, 0, 'glass');
-    }
-    kit.box(27, 1, 27, tx, 9 + h + 0.5, -6, COL.concrete);
-    // rooftop plant
-    kit.box(8, 2.6, 6, tx - 5, 9 + h + 2.3, -6, COL.metal);
-  });
-
-  // entrance canopy
-  kit.box(46, 1.1, 16, 0, 10.6, 34, COL.blue);
-  for (const x of [-20, -7, 7, 20]) {
-    kit.cyl(0.55, 0.55, 10, 8, x, 5.2, 40, COL.concrete);
-  }
-  kit.box(44, 8.4, 1.2, 0, 4.6, 26.6, COL.glassTint, 0, 'glass');
-
-  // helipad
-  kit.cyl(9, 9, 0.4, 20, 34, 10.2, 22, COL.dark);
-  kit.box(1.6, 0.12, 7, 34, 10.5, 22, COL.white);
-  kit.box(7, 0.12, 1.6, 34, 10.5, 22, COL.white);
-  kit.cyl(9.4, 9.4, 0.12, 24, 34, 10.55, 22, COL.white);
-  kit.cyl(8.4, 8.4, 0.14, 24, 34, 10.6, 22, COL.dark);
-
-  // ambulance bay marking
-  kit.box(26, 0.06, 10, -38, 0.35, 34, COL.blue);
-
-  return { sign: kit.toWorld(0, 13.5, 34.2), signRot: 0 };
-}
-
-// ---------------------------------------------------------------- BELEDİYE
-function belediye(kit) {
-  kit.box(54, 3, 34, 0, 1.5, 0, COL.concrete);
-  kit.box(46, 17, 26, 0, 3 + 8.5, 0, COL.sand);
-  kit.box(48, 1.4, 28, 0, 3 + 17.7, 0, COL.stoneDark);
-  // colonnade
-  for (let i = -4; i <= 4; i++) {
-    kit.cyl(0.85, 0.95, 14, 10, i * 5, 3 + 7, 14.6, COL.white);
-  }
-  kit.box(46, 2.4, 3, 0, 3 + 15.2, 14.6, COL.white);
-  // glazing between the columns
-  kit.box(40, 12, 0.4, 0, 3 + 7, 12.4, COL.glassTint, 0, 'glass');
-  // clock/emblem block
-  kit.box(10, 8, 10, 0, 3 + 21, 0, COL.sand);
-  kit.cyl(3, 3, 0.5, 16, 0, 3 + 24, 5.2, COL.white, Math.PI / 2);
-  // steps
-  for (let i = 0; i < 4; i++) {
-    kit.box(30 - i * 1.5, 0.35, 2 + i * 1.4, 0, 0.2 + i * 0.35, 19 + i * 1.2, COL.concrete);
-  }
-  return {
-    flag: kit.toWorld(-20, 3 + 18, 12),
-    flag2: kit.toWorld(20, 3 + 18, 12),
-    sign: kit.toWorld(0, 3 + 19.4, 13.2)
-  };
-}
-
-// ------------------------------------------------------------------- CAMİİ
-function camii(kit) {
-  // courtyard wall
-  const R = 30;
-  for (const s of [[0, R, 0], [0, -R, 0], [R, 0, Math.PI / 2], [-R, 0, Math.PI / 2]]) {
-    kit.box(R * 2, 2.4, 0.6, s[0], 1.2, s[1], COL.sand, s[2]);
-  }
-  // prayer hall
-  kit.box(30, 12, 30, 0, 6, 0, COL.sand);
-  kit.box(32, 1.4, 32, 0, 12.7, 0, COL.stoneDark);
-  // drum + dome
-  kit.cyl(11, 11.6, 4.5, 20, 0, 15.6, 0, COL.sand);
-  kit.dome(11.4, 22, 0, 17.8, 0, COL.white);
-  kit.cyl(0.22, 0.22, 3.4, 6, 0, 30.6, 0, COL.gold);
-  // half domes
-  for (const [dx, dz] of [[0, 15], [0, -15], [15, 0], [-15, 0]]) {
-    kit.dome(6.2, 14, dx, 12.4, dz, COL.white);
-  }
-  // minarets
-  for (const mx of [-17, 17]) {
-    kit.box(3, 2.4, 3, mx, 1.2, 17, COL.sand);
-    kit.cyl(1.05, 1.35, 26, 12, mx, 15.4, 17, COL.white);
-    kit.cyl(1.7, 1.7, 1.1, 12, mx, 27.5, 17, COL.stoneDark);
-    kit.cyl(0.95, 1.05, 8, 12, mx, 32.2, 17, COL.white);
-    kit.cone(1.5, 4.4, 12, mx, 38.4, 17, COL.metal);
-    kit.cyl(0.14, 0.14, 1.8, 6, mx, 41.4, 17, COL.gold);
-    // balcony light
-    kit.cyl(1.75, 1.75, 0.3, 12, mx, 27.9, 17, 0xffe0a0, 0, 'glow');
-  }
-  // arched portico
-  for (let i = -2; i <= 2; i++) {
-    kit.cyl(0.6, 0.6, 6.5, 10, i * 6, 3.25, 17.5, COL.white);
-  }
-  kit.box(30, 1.2, 3, 0, 7, 17.5, COL.sand);
-  return {};
-}
-
-// ---------------------------------------------------------------- STADYUM
-function stadyum(kit) {
-  const A = 62;
-  const B = 44;
-  // pitch
-  const pitch = new THREE.CircleGeometry(1, 40);
-  pitch.scale(A - 20, 1, B - 16);
-  pitch.rotateX(-Math.PI / 2);
-  pitch.translate(0, 0.25, 0);
-  pitch.applyMatrix4(kit.m);
-  kit.solid.push(tint(pitch, COL.pitch));
-
-  // running track / surround
-  const track = new THREE.RingGeometry(0.82, 1, 40);
-  track.rotateX(-Math.PI / 2);
-  track.scale(A - 6, 1, B - 4);
-  track.translate(0, 0.2, 0);
-  track.applyMatrix4(kit.m);
-  kit.solid.push(tint(track, 0x9c4a34));
-
-  // stands: a ring of raked blocks
-  const seg = 30;
-  for (let i = 0; i < seg; i++) {
-    const a = (i / seg) * Math.PI * 2;
-    const x = Math.cos(a) * (A - 2);
-    const z = Math.sin(a) * (B - 2);
-    const rot = -Math.atan2(z, x) + Math.PI / 2;
-    const w = (Math.PI * 2 * ((A + B) / 2)) / seg + 3;
-    kit.box(w, 9, 14, x * 1.06, 4.5, z * 1.08, COL.concrete, rot);
-    kit.box(w, 1.4, 15, x * 1.1, 9.6, z * 1.12, i % 3 === 0 ? COL.blue : 0xb0392f, rot);
-    // roof
-    kit.box(w, 0.5, 13, x * 1.13, 14.5, z * 1.16, COL.metal, rot);
-    kit.box(0.5, 5.5, 0.5, x * 1.2, 12, z * 1.24, COL.metal, rot);
-  }
-
-  // floodlights
-  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-    const x = sx * (A - 6);
-    const z = sz * (B - 6);
-    kit.cyl(0.5, 0.8, 30, 8, x, 15, z, COL.metal);
-    kit.box(9, 4, 1.2, x, 31, z, COL.dark, -Math.atan2(z, x));
-    kit.box(8.4, 3.4, 0.5, x * 0.985, 31, z * 0.985, 0xfff2cc, -Math.atan2(z, x), 'glow');
-  }
-  return {};
-}
-
-// ----------------------------------------------------------------- BOTANİK
-function botanik(kit, rng) {
-  // pond
-  const pond = new THREE.CircleGeometry(1, 32);
-  pond.scale(48, 1, 34);
-  pond.rotateX(-Math.PI / 2);
-  pond.translate(-18, 0.3, 10);
-  pond.applyMatrix4(kit.m);
-  kit.glass.push(tint(pond, 0x2f6b86));
-
-  // pond rim
-  const rim = new THREE.RingGeometry(0.94, 1.02, 32);
-  rim.rotateX(-Math.PI / 2);
-  rim.scale(50, 1, 36);
-  rim.translate(-18, 0.42, 10);
-  rim.applyMatrix4(kit.m);
-  kit.solid.push(tint(rim, COL.concrete));
-
-  // greenhouse
-  kit.box(34, 6, 20, 44, 3, -22, COL.white);
-  const gh = new THREE.CylinderGeometry(10.6, 10.6, 34, 18, 1, false, 0, Math.PI);
-  gh.rotateZ(Math.PI / 2);
-  gh.rotateY(Math.PI / 2);
-  gh.translate(44, 6, -22);
-  gh.applyMatrix4(kit.m);
-  kit.glass.push(tint(gh, 0x9fd9e8));
-  kit.box(35, 0.5, 0.5, 44, 6.2, -12, COL.white);
-
-  // pergola walk
-  for (let i = 0; i < 14; i++) {
-    const x = -70 + i * 9;
-    kit.cyl(0.22, 0.26, 3.4, 6, x, 1.7, -52, 0x8a6a42);
-    kit.cyl(0.22, 0.26, 3.4, 6, x, 1.7, -44, 0x8a6a42);
-    kit.box(1.2, 0.18, 9.6, x, 3.5, -48, 0x8a6a42);
-  }
-
-  // bandstand
-  kit.cyl(7, 7.4, 0.6, 12, 30, 0.4, 40, COL.concrete);
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    kit.cyl(0.2, 0.2, 4.2, 6, 30 + Math.cos(a) * 6.2, 2.8, 40 + Math.sin(a) * 6.2, COL.white);
-  }
-  kit.cone(8.2, 3.4, 12, 30, 6.6, 40, COL.roofRed);
-
-  // playground bits
-  for (let i = 0; i < 6; i++) {
-    const x = randRange(rng, -40, 20);
-    const z = randRange(rng, 46, 66);
-    kit.box(1.4, 0.5, 1.4, x, 0.6, z, 0xd06a2a);
-    kit.cyl(0.12, 0.12, 2, 6, x, 1.4, z, COL.metal);
-  }
-
-  // park lamps
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    const x = Math.cos(a) * randRange(rng, 55, 95);
-    const z = Math.sin(a) * randRange(rng, 45, 80);
-    kit.cyl(0.1, 0.14, 4.2, 6, x, 2.1, z, COL.dark);
-    kit.dome(0.45, 8, x, 4.3, z, 0xffe6b0, 'glow');
-  }
-  return {};
-}
-
 // ------------------------------------------------------------------- METRO
-function metro(kit) {
-  kit.box(18, 0.6, 12, 0, 0.3, 0, COL.concrete);
-  // stair well
-  kit.box(11, 0.5, 7, 0, 0.1, 0, COL.dark);
-  for (let i = 0; i < 7; i++) {
-    kit.box(10, 0.3, 0.9, 0, -0.1 - i * 0.32, -2.6 + i * 0.9, COL.concrete);
+/** The way down to the platforms: a stair under a glass lid, and the sign. */
+function metroStairs(kit) {
+  const W = 2.1;
+  const L = 4.2;
+  // parapet round the stair, open at the pavement end
+  kit.box(0.22, 1.05, L * 2, -W, 0.5, 0, COL.concrete);
+  kit.box(0.22, 1.05, L * 2, W, 0.5, 0, COL.concrete);
+  kit.box(W * 2, 1.05, 0.22, 0, 0.5, -L, COL.concrete);
+  kit.box(W * 2 - 0.2, 0.06, L * 2, 0, 0.12, 0, 0x15181b);
+  for (let i = 0; i < 5; i++) kit.box(W * 2 - 0.3, 0.1, 0.5, 0, 0.3 - i * 0.035, L - 0.4 - i * 0.62, i % 2 ? 0x8d8a83 : 0x77746d);
+  // lid
+  for (const x of [-W, W]) for (const z of [-L + 0.2, 0, L - 0.2]) kit.box(0.12, 2.7, 0.12, x, 1.35, z, COL.dark);
+  kit.box(W * 2 + 0.5, 0.14, L * 2 + 0.6, 0, 2.76, 0, 0xc6282d);
+  kit.box(W * 2, 1.5, 0.05, 0, 1.8, -L, COL.glassTint, 0, 'glass');
+  for (const x of [-W, W]) kit.box(0.05, 1.5, L * 2 - 0.4, x, 1.8, 0, COL.glassTint, 0, 'glass');
+  kit.box(W * 1.6, 0.06, 0.5, 0, 2.66, L - 0.6, 0xfff1d6, 0, 'glow');
+  // the red M
+  kit.cyl(0.09, 0.09, 4.6, 8, W + 1, 2.3, L, COL.metal);
+  kit.box(1.1, 1.1, 0.16, W + 1, 4.6, L, 0xd0342c, 0, 'glow');
+  for (const s of [1, -1]) {
+    const z = L + s * 0.1;
+    kit.box(0.14, 0.66, 0.05, W + 0.68, 4.6, z, 0xffffff, 0, 'glow');
+    kit.box(0.14, 0.66, 0.05, W + 1.32, 4.6, z, 0xffffff, 0, 'glow');
+    kit.box(0.14, 0.34, 0.05, W + 0.88, 4.76, z, 0xffffff, 0, 'glow');
+    kit.box(0.14, 0.34, 0.05, W + 1.12, 4.76, z, 0xffffff, 0, 'glow');
+    kit.box(0.14, 0.2, 0.05, W + 1, 4.6, z, 0xffffff, 0, 'glow');
   }
-  // glass canopy
-  kit.box(13, 0.3, 9, 0, 4.2, 0, COL.metal);
-  const cover = new THREE.CylinderGeometry(6.6, 6.6, 13, 14, 1, false, 0, Math.PI);
-  cover.rotateZ(Math.PI / 2);
-  cover.translate(0, 4.2, 0);
-  cover.applyMatrix4(kit.m);
-  kit.glass.push(tint(cover, 0x8fc7de));
-  for (const [x, z] of [[-6, -4.2], [6, -4.2], [-6, 4.2], [6, 4.2]]) {
-    kit.cyl(0.2, 0.2, 4.4, 8, x, 2.2, z, COL.metal);
-  }
-  // rail-red "M" totem
-  kit.cyl(0.24, 0.24, 6, 8, 8.5, 3, 5.5, COL.metal);
-  return { sign: kit.toWorld(8.5, 6.4, 5.5) };
 }
 
-// -------------------------------------------------------------- KÜLTÜR MRK
-function kultur(kit) {
-  kit.box(44, 14, 26, 0, 7, 0, COL.sand);
-  kit.box(46, 1.2, 28, 0, 14.6, 0, COL.stoneDark);
-  // angled glazed foyer
-  const foyer = new THREE.BoxGeometry(30, 11, 12);
-  foyer.rotateY(0.22);
-  foyer.translate(2, 5.5, 17);
-  foyer.applyMatrix4(kit.m);
-  kit.glass.push(tint(foyer, COL.glassTint));
-  kit.box(32, 0.8, 14, 2, 11.4, 17, COL.white, 0.22);
-  // fly tower
-  kit.box(16, 22, 16, -12, 11, -4, COL.concrete);
-  // relief fins
-  for (let i = -5; i <= 5; i++) {
-    kit.box(0.6, 12, 1.4, i * 3.6, 7.5, 13.4, COL.white);
-  }
-  return { sign: kit.toWorld(2, 12.4, 23.4) };
-}
-
-// -------------------------------------------------------------------- PAZAR
-function pazar(kit, rng) {
-  kit.box(70, 0.4, 46, 0, 0.2, 0, COL.concrete);
-  const awning = [0xd94f4f, 0x3f7fbf, 0x4faf5f, 0xe0a83f, 0xffffff];
-  for (let r = 0; r < 5; r++) {
-    for (let c = 0; c < 7; c++) {
-      const x = -30 + c * 10;
-      const z = -18 + r * 9;
-      kit.box(8.4, 0.25, 7, x, 3.1, z, awning[(r + c) % awning.length]);
-      for (const [ox, oz] of [[-3.8, -3], [3.8, -3], [-3.8, 3], [3.8, 3]]) {
-        kit.cyl(0.07, 0.07, 3, 5, x + ox, 1.5, z + oz, COL.metal);
-      }
-      kit.box(7.4, 0.7, 2.4, x, 1.05, z, 0x9a7b52);
-      if (rng() > 0.4) {
-        kit.box(6.4, 0.42, 1.8, x, 1.6, z, randRange(rng, 0, 1) > 0.5 ? 0xd06a2a : 0x86a832);
-      }
+/** Where a station's stairs fit: on a pavement, clear of tarmac and houses. */
+function stairSpot(network, st) {
+  const S = network.seg;
+  let best = null;
+  for (let ring = 4; ring < 46; ring += 2) {
+    for (let a = 0; a < 16; a++) {
+      const x = st.x + Math.cos(a * 0.3927) * ring;
+      const z = st.z + Math.sin(a * 0.3927) * ring;
+      let room = Infinity;
+      let near = null;
+      network.eachNear(x, z, 14, (i, d) => { if (d - S.hw[i] < room) { room = d - S.hw[i]; near = i; } });
+      if (near === null || room < 3.1) continue;
+      let clear = true;
+      buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
+        const dx = x - BLD.x[j]; const dz = z - BLD.z[j];
+        const c = Math.cos(BLD.rot[j]); const s = Math.sin(BLD.rot[j]);
+        if (Math.abs(dx * c - dz * s) < BLD.hw[j] + 3.4 && Math.abs(dx * s + dz * c) < BLD.hd[j] + 3.4) clear = false;
+      });
+      if (!clear) continue;
+      const score = ring + Math.abs(room - 3.6) * 3;
+      if (!best || score < best.score) best = { x, z, yaw: Math.atan2(S.dx[near], S.dz[near]), score };
     }
+    if (best && ring > best.score) break;
   }
-  return {};
-}
-
-// ---------------------------------------------------------------------- AVM
-function avm(kit) {
-  kit.box(90, 16, 62, 0, 8, 0, COL.white);
-  kit.box(92, 1.6, 64, 0, 16.8, 0, COL.concrete);
-  // glazed atrium
-  const atrium = new THREE.CylinderGeometry(15, 15, 8, 20, 1, false);
-  atrium.translate(0, 20, 0);
-  atrium.applyMatrix4(kit.m);
-  kit.glass.push(tint(atrium, 0x9fd0e8));
-  kit.dome(15.2, 20, 0, 24, 0, 0xbfe4f2, 'glass');
-  // entrance
-  kit.box(26, 10, 2, 0, 5, 31.5, COL.glassTint, 0, 'glass');
-  kit.box(30, 1.4, 8, 0, 11, 34, COL.blue);
-  // rooftop car park deck
-  kit.box(92, 0.8, 30, 0, 18, -18, COL.concrete);
-  for (let i = -5; i <= 5; i++) {
-    kit.box(0.3, 0.06, 26, i * 8, 18.5, -18, COL.white);
-  }
-  // service yard
-  kit.box(30, 0.3, 18, -56, 0.2, 20, 0x54585e);
-  return { sign: kit.toWorld(0, 13.5, 34.4) };
+  return best ?? { x: st.x, z: st.z, yaw: 0 };
 }
 
 // ------------------------------------------------------------------- BUILD
-export function buildLandmarks(ground, colliders) {
-  const rng = makeRng(99887766);
+/**
+ * What the map cannot give a shape to. Nearly every place in Keçiören is a
+ * real footprint that `buildings.js` puts up; these few are not boxes.
+ */
+export function buildLandmarks(network, ground, colliders) {
   const group = new THREE.Group();
   group.name = 'landmarks';
-
-  const solid = [];
-  const glass = [];
-  const glow = [];
+  const buckets = { solid: [], glass: [], glow: [] };
   const flags = [];
-  const signs = [];
 
-  for (const def of LANDMARKS) {
-    const y = ground.heightAt(def.x, def.z);
-    const kit = new Kit({ x: def.x, y, z: def.z }, def.rot);
-    let extra = {};
-
-    switch (def.id) {
-      case 'estergon': extra = estergon(kit); break;
-      case 'hospital': extra = hospital(kit); break;
-      case 'belediye': extra = belediye(kit); break;
-      case 'camii': extra = camii(kit); break;
-      case 'stadyum': extra = stadyum(kit); break;
-      case 'botanik': extra = botanik(kit, rng); break;
-      case 'metro': extra = metro(kit); break;
-      case 'kultur': extra = kultur(kit); break;
-      case 'pazar': extra = pazar(kit, rng); break;
-      case 'avm': extra = avm(kit); break;
-      default: break;
+  // ---- the castle, on the highest clear spot of its hill
+  const def = LANDMARKS.find((l) => l.id === 'estergon');
+  let spot = { x: def.x, z: def.z, room: 0 };
+  for (let dx = -30; dx <= 44; dx += 3) {
+    for (let dz = -44; dz <= 30; dz += 3) {
+      const r = network.nearestRoad(def.x + dx, def.z + dz);
+      const room = (r ? r.dist - r.halfWidth : 40) - Math.hypot(dx - 20, dz + 20) * 0.25;
+      if (room > spot.room) spot = { x: def.x + dx, z: def.z + dz, room };
     }
-
-    solid.push(...kit.solid);
-    glass.push(...kit.glass);
-    glow.push(...kit.glow);
-
-    if (extra.flag) flags.push(extra.flag);
-    if (extra.flag2) flags.push(extra.flag2);
-    if (extra.sign) signs.push({ pos: extra.sign, name: def.name, rot: def.rot });
-
-    // block the footprint so cars stop at the walls
-    addLandmarkColliders(def, colliders);
   }
+  const size = 0.62;
+  let floor = Infinity;
+  let high = -Infinity;
+  for (const [a, b] of [[0, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const h = ground.heightAt(spot.x + a * 17, spot.z + b * 17);
+    floor = Math.min(floor, h); high = Math.max(high, h);
+  }
+  const y = high - 1.4;
+  const castle = new Kit({ x: spot.x, y, z: spot.z }, def.rot, size);
+  const extra = estergon(castle, (y - floor) / size + 3);
+  flags.push(extra.flag);
+  for (const k in buckets) buckets[k].push(...castle[k]);
+  colliders.add(spot.x, spot.z, 31 * size, 31 * size, def.rot);
+  reserve(spot.x, spot.z, 48 * size);
 
-  const solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.05 });
-  const glassMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.12,
-    metalness: 0.3,
-    transparent: true,
-    opacity: 0.55,
-    side: THREE.DoubleSide
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    emissive: 0xffffff,
-    emissiveIntensity: 0.35,
-    roughness: 0.5
+  // ---- the M4
+  const stations = METRO_LINES[0].stations.map((st) => {
+    const s = stairSpot(network, st);
+    const sy = ground.heightAt(s.x, s.z);
+    const kit = new Kit({ x: s.x, y: sy, z: s.z }, s.yaw);
+    metroStairs(kit);
+    for (const k in buckets) buckets[k].push(...kit[k]);
+    colliders.add(s.x, s.z, 2.2, 4.2, s.yaw);
+    reserve(s.x, s.z, 7);
+    return { name: st.name, x: s.x, y: sy, z: s.z, yaw: s.yaw };
   });
 
-  const add = (geos, mat, name) => {
-    const valid = geos.filter(Boolean);
-    if (!valid.length) return null;
-    const merged = mergeGeometries(valid, false);
-    valid.forEach((g) => g.dispose());
-    if (!merged) return null;
-    const mesh = new THREE.Mesh(merged, mat);
-    mesh.castShadow = true;
+  const mats = {
+    solid: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.02 }),
+    glass: new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.45, side: THREE.DoubleSide
+    }),
+    glow: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 })
+  };
+  const night = { value: 0 };
+  mats.glow.onBeforeCompile = (sh) => {
+    sh.uniforms.uNight = night;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNight;')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * (0.12 + uNight * 1.6);');
+  };
+  for (const k in buckets) {
+    if (!buckets[k].length) continue;
+    const mesh = new THREE.Mesh(mergeGeometries(buckets[k], false), mats[k]);
+    buckets[k].forEach((g) => g.dispose());
+    mesh.name = `landmark-${k}`;
+    mesh.castShadow = k === 'solid';
     mesh.receiveShadow = true;
-    mesh.name = name;
     mesh.matrixAutoUpdate = false;
     group.add(mesh);
-    return mesh;
-  };
+  }
 
-  add(solid, solidMat, 'landmark-solid');
-  add(glass, glassMat, 'landmark-glass');
-  const glowMesh = add(glow, glowMat, 'landmark-glow');
-
-  // Turkish flags on the civic buildings
-  const flagMat = new THREE.MeshStandardMaterial({
-    map: flagTexture(),
-    side: THREE.DoubleSide,
-    roughness: 0.9
-  });
-  const flagMeshes = [];
-  for (const pos of flags) {
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.09, 0.09, 11, 6),
-      new THREE.MeshStandardMaterial({ color: 0xcfd3d8, roughness: 0.5, metalness: 0.4 })
-    );
-    pole.position.copy(pos);
-    pole.position.y += 1.5;
-    pole.castShadow = true;
-    group.add(pole);
-
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2.4, 12, 4), flagMat);
-    cloth.position.set(pos.x + 1.85, pos.y + 5.6, pos.z);
+  const flagMat = new THREE.MeshStandardMaterial({ map: flagTexture(), side: THREE.DoubleSide, roughness: 0.9 });
+  const flagMeshes = flags.map((pos) => {
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 2.8, 12, 4), flagMat);
+    cloth.position.set(pos.x + 2.15, pos.y, pos.z);
     cloth.castShadow = true;
     group.add(cloth);
-    flagMeshes.push(cloth);
-  }
+    return cloth;
+  });
 
-  // landmark signage boards
-  for (const s of signs) {
-    const tex = signTexture(s.name.toUpperCase(), '#123a63', '#ffffff');
-    const board = new THREE.Mesh(
-      new THREE.PlaneGeometry(16, 4),
-      new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveIntensity: 0.25, roughness: 0.7 })
-    );
-    board.position.copy(s.pos);
-    board.rotation.y = s.rot;
-    group.add(board);
-  }
-
-  return { group, glowMesh, flagMeshes };
-}
-
-function addLandmarkColliders(def, colliders) {
-  const c = Math.cos(def.rot);
-  const s = Math.sin(def.rot);
-  const put = (lx, lz, hx, hz) => {
-    colliders.add(def.x + lx * c + lz * s, def.z - lx * s + lz * c, hx, hz, def.rot);
-  };
-  switch (def.id) {
-    case 'estergon':
-      put(0, 0, 30, 30);
-      break;
-    case 'hospital':
-      put(0, 0, 61, 32);
-      break;
-    case 'belediye':
-      put(0, 0, 27, 18);
-      break;
-    case 'camii':
-      put(0, 0, 16, 16);
-      put(-17, 17, 2, 2);
-      put(17, 17, 2, 2);
-      break;
-    case 'stadyum':
-      for (let i = 0; i < 24; i++) {
-        const a = (i / 24) * Math.PI * 2;
-        put(Math.cos(a) * 64, Math.sin(a) * 46, 8, 8);
-      }
-      break;
-    case 'kultur':
-      put(0, 0, 23, 14);
-      break;
-    case 'avm':
-      put(0, 0, 46, 32);
-      break;
-    case 'pazar':
-      put(0, 0, 36, 24);
-      break;
-    default:
-      break;
-  }
+  return { group, flagMeshes, stations, castle: spot, setNight: (v) => { night.value = v; } };
 }
 
 // ---------------------------------------------------------------- TELEFERİK
 /** The Keçiören cable car: towers, cables and cabins that keep circulating. */
-export function buildTeleferik(ground) {
+export function buildTeleferik(ground, colliders) {
   const group = new THREE.Group();
   group.name = 'teleferik';
 
-  const a = new THREE.Vector3(TELEFERIK.from[0], 0, TELEFERIK.from[1]);
-  const b = new THREE.Vector3(TELEFERIK.to[0], 0, TELEFERIK.to[1]);
+  const a = new THREE.Vector3(TELEFERIK.from.x, 0, TELEFERIK.from.z);
+  const b = new THREE.Vector3(TELEFERIK.to.x, 0, TELEFERIK.to.z);
   a.y = ground.heightAt(a.x, a.z);
   b.y = ground.heightAt(b.x, b.z);
 
@@ -644,6 +330,7 @@ export function buildTeleferik(ground) {
 
   stationGeo(a, true);
   stationGeo(b, false);
+  for (const p of [a, b]) { colliders.add(p.x, p.z, 8, 5.5); reserve(p.x, p.z, 14); }
 
   for (let i = 0; i <= N + 1; i++) {
     const t = i / (N + 1);

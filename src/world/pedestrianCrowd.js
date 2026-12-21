@@ -23,7 +23,8 @@ export class PedestrianCrowd {
     this.ground = ground;
     this.rng = rng;
     this.count = QUALITY.pedestrians;
-    this.edges = network.edges.filter((e) => e.type !== 'highway' && e.length > 40);
+    this._ids = [];
+    this._at = { x: Infinity, z: Infinity };
     this.people = [];
     this.group = new THREE.Group();
     this.group.name = 'pedestrians';
@@ -60,11 +61,10 @@ export class PedestrianCrowd {
         this.meshes.shin.setColorAt(j, colour.setHex(trousers));
       }
 
-      const edge = this.edges.length ? this.edges[Math.floor(rng() * this.edges.length)] : null;
       this.people.push({
-        edge, s: rng() * (edge?.length || 1), dir: rng() > 0.5 ? 1 : -1,
+        edge: null, s: 0, dir: rng() > 0.5 ? 1 : -1,
         side: rng() > 0.5 ? 1 : -1, speed: randRange(rng, 0.9, 1.6),
-        phase: rng() * Math.PI * 2, check: rng() * 2,
+        phase: rng() * Math.PI * 2, check: rng() * 0.4,
         x: 0, y: 0, z: 0, yaw: 0,
         ragdoll: false, ragTime: 0, rest: 0,
         pos: new THREE.Vector3(), vel: new THREE.Vector3(),
@@ -107,20 +107,30 @@ export class PedestrianCrowd {
     this.activeCount = active;
   }
 
+  /** Puts somebody on a pavement near where the player is. */
   _rehome(p, at) {
-    for (let tries = 0; tries < 28; tries++) {
-      const e = this.edges[Math.floor(this.rng() * this.edges.length)];
-      if (!e) return;
-      const mid = e.path[Math.floor(e.path.length / 2)];
-      if (Math.hypot(mid.x - at.x, mid.z - at.z) > RANGE) continue;
-      p.edge = e;
-      p.s = this.rng() * e.length;
-      p.dir = this.rng() > 0.5 ? 1 : -1;
-      p.side = this.rng() > 0.5 ? 1 : -1;
-      p.ragdoll = false;
-      p.rest = 0;
-      return;
+    if (Math.hypot(at.x - this._at.x, at.z - this._at.z) > 60) {
+      this._at.x = at.x;
+      this._at.z = at.z;
+      this._ids.length = 0;
+      this.network.edgesIn(at.x - 170, at.z - 170, at.x + 170, at.z + 170, this._ids);
+      this._ids = this._ids.filter((id) => {
+        const e = this.network.edges[id];
+        return e.walk && !e.deck && !e.tunnel && e.length > 25;
+      });
     }
+    p.edge = null;
+    p.ragdoll = false;
+    p.rest = 0;
+    if (!this._ids.length) return;
+    // where there are shops there are people
+    let e = this.network.edges[this._ids[Math.floor(this.rng() * this._ids.length)]];
+    if (e.minor) e = this.network.edges[this._ids[Math.floor(this.rng() * this._ids.length)]];
+    p.edge = e;
+    p.s = this.rng() * e.length;
+    p.dir = this.rng() > 0.5 ? 1 : -1;
+    p.side = e.oneway && e.major ? 1 : this.rng() > 0.5 ? 1 : -1;
+    p.off = e.width * 0.5 + 0.55 + this.rng() * Math.max(0.2, e.walk - 0.9);
   }
 
   _walk(p, dt, time, at) {
@@ -128,17 +138,16 @@ export class PedestrianCrowd {
       p.check -= dt;
       if (p.check <= 0) {
         p.check = 1.5 + this.rng();
-        const mid = p.edge?.path[Math.floor(p.edge.path.length / 2)];
-        if (!mid || Math.hypot(mid.x - at.x, mid.z - at.z) > RANGE * 1.35) this._rehome(p, at);
+        if (!p.edge || Math.hypot(p.x - at.x, p.z - at.z) > RANGE * 1.2) this._rehome(p, at);
       }
     }
-    if (!p.edge) return;
+    if (!p.edge) { p.x = 0; p.y = -500; p.z = 0; p.walkPhase = 0; return; }
     p.s += p.speed * p.dir * dt;
     if (p.s > p.edge.length) { p.s = p.edge.length; p.dir = -1; }
     else if (p.s < 0) { p.s = 0; p.dir = 1; }
 
     this.network.pointAlong(p.edge, p.s, true, this._probe);
-    const off = (p.edge.width * 0.5 + 0.4 + (p.edge.major ? 2.0 : 1.5)) * p.side;
+    const off = p.off * p.side;
     p.x = this._probe.x - this._probe.dz * off;
     p.z = this._probe.z + this._probe.dx * off;
     p.y = this.ground.heightAt(p.x, p.z);

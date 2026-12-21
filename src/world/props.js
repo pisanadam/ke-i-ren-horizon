@@ -1,622 +1,670 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { MAP, LANDMARKS } from './mapData.js';
+import { BLD, POINTS, coverAt, COVER } from './cityData.js';
+import { buildingsIn } from './ground.js';
+import { Mesher } from './mesher.js';
+import { TileLayer } from './stream.js';
+import { isReserved } from './reserve.js';
 import { softDotTexture } from '../textures.js';
 import { makeRng, randRange, randPick } from '../util/math.js';
 import { QUALITY } from '../quality.js';
-import { mergeByTile, instanceByTile } from './tiles.js';
-import { PedestrianCrowd } from './pedestrianCrowd.js';
+import { CAR_BY_ID, TRAFFIC_COLOURS } from '../vehicles/catalog.js';
+
+const SIZE = 200;
+const M = new Mesher();
+const STEEL = 0x5a6067;
+const DARK = 0x22262b;
+
+/** How far along a street its lamps stand, the same whoever asks. */
+export function lampSpots(e) {
+  const gap = e.type === 'highway' ? 42 : e.major ? 32 : 38;
+  const n = Math.max(0, Math.floor((e.length - 16) / gap) + 1);
+  if (e.length < 22) return { n: 0, s0: 0, gap };
+  return { n, s0: (e.length - (n - 1) * gap) / 2, gap };
+}
 
 /**
- * Everything that dresses the streets: pavement trees, lamp columns, signal
- * heads, bus shelters, bins, parked cars, overhead lines and pedestrians.
+ * What stands in the street: lamps, signals, bus shelters, skips, benches,
+ * telegraph poles with their wires, and the cars everyone leaves half on the
+ * pavement. Built in squares round the car like the rest of the city, and
+ * nearly all of it gives way if you drive at it.
  */
+export class Props {
+  constructor(network, ground, colliders, breakables, streamer) {
+    this.net = network;
+    this.ground = ground;
+    this.colliders = colliders;
+    this.breakables = breakables;
+    this.group = new THREE.Group();
+    this.group.name = 'props';
+    this.group.matrixAutoUpdate = false;
+    this.night = { value: 0 };
 
-function tinted(geo, colour) {
-  const c = new THREE.Color(colour);
-  const n = geo.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
+    this.street = glowMaterial(this.night, { roughness: 0.72, metalness: 0.15 });
+    this.carPaint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.3, envMapIntensity: 1.2 });
+    this.lampGeo = lampGeometry();
+    this.poolGeo = new THREE.CircleGeometry(1, 12).rotateX(-Math.PI / 2);
+    this.poolMaterial = new THREE.MeshBasicMaterial({
+      map: softDotTexture(), color: 0xffcf90, transparent: true, opacity: 0, depthWrite: false,
+      blending: THREE.AdditiveBlending, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+    });
+    this.lensGeo = new THREE.CircleGeometry(0.15, 10);
+    this.lensMaterial = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.wireMaterial = new THREE.LineBasicMaterial({ color: 0x1c1e22, transparent: true, opacity: 0.7 });
+    /** The shells parked cars are drawn as, in the traffic's own sizes. */
+    this.shells = ['sedan', 'hatchback', 'suv', 'kamyonet'].map((id) => ({ id, geo: carShell(CAR_BY_ID[id]) }));
 
-/** Simple low-poly car used for the parked cars lining the streets. */
-function parkedCarGeo(rng, colour) {
-  const parts = [];
-  const L = randRange(rng, 4.0, 4.8);
-  const W = randRange(rng, 1.75, 1.95);
-  const body = new THREE.BoxGeometry(W, 0.72, L);
-  body.translate(0, 0.62, 0);
-  parts.push(tinted(body, colour));
-
-  const cabinL = L * randRange(rng, 0.44, 0.54);
-  const cabin = new THREE.BoxGeometry(W * 0.88, 0.62, cabinL);
-  cabin.translate(0, 1.28, randRange(rng, -0.35, 0.15));
-  parts.push(tinted(cabin, colour));
-
-  const glass = new THREE.BoxGeometry(W * 0.9, 0.42, cabinL * 0.96);
-  glass.translate(0, 1.36, randRange(rng, -0.35, 0.15));
-  parts.push(tinted(glass, 0x2b3a48));
-
-  const wheelGeo = () => {
-    const g = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 8);
-    g.rotateZ(Math.PI / 2);
-    return g;
-  };
-  const wx = W / 2 - 0.04;
-  const wz = L * 0.32;
-  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
-    const w = wheelGeo();
-    w.translate(sx * wx, 0.32, sz * wz);
-    parts.push(tinted(w, 0x14161a));
-  }
-  const merged = mergeGeometries(parts, false);
-  parts.forEach((p) => p.dispose());
-  return merged;
-}
-
-export function buildProps(network, ground, colliders) {
-  const rng = makeRng(515151);
-  const group = new THREE.Group();
-  group.name = 'props';
-
-  const poleGeos = [];
-  const furnitureGeos = [];
-  const parkedGeos = [];
-  const wirePoints = [];
-
-  // Where each breakable thing sits inside its merged mesh. The merge keeps
-  // the order it is given, so a running vertex count is all it takes to know
-  // which slice belongs to which lamp post.
-  const breakables = [];
-  const pushPole = (geo) => {
-    poleGeos.push(geo);
-    return geo;
-  };
-  const pushParked = (geo) => {
-    parkedGeos.push(geo);
-    return geo;
-  };
-
-  // instanced buffers
-  const trunks = [];
-  const lampHeads = [];
-  const signalLenses = [];   // {x,y,z,rot,lightIndex,group,lens}
-
-  const inLandmark = (x, z, scale = 1) =>
-    LANDMARKS.some((l) => Math.hypot(x - l.x, z - l.z) < l.radius * scale);
-
-  const CAR_COLOURS = [
-    0xb8bcc2, 0x2b3138, 0xe8e8e6, 0x8d1f1f, 0x1f3f7a, 0x4b5a3c,
-    0x9a7b3f, 0x6e6e73, 0x1b6b5a, 0xd8ccb4, 0x3a3a3a, 0xa03a2a
-  ];
-
-  // ------------------------------------------------------------ per-edge
-  for (const edge of network.edges) {
-    const hw = edge.width * 0.5;
-    const walk = edge.major ? 4.0 : 3.0;
-    const total = edge.length;
-    if (total < 24) continue;
-    const cum = edge.cum;
-
-    const at = (s) => {
-      let i = 1;
-      while (i < cum.length - 1 && cum[i] < s) i++;
-      const t = (s - cum[i - 1]) / Math.max(1e-4, cum[i] - cum[i - 1]);
-      const a = edge.path[i - 1];
-      const b = edge.path[i];
-      let dx = b.x - a.x;
-      let dz = b.z - a.z;
-      const len = Math.hypot(dx, dz) || 1;
-      dx /= len; dz /= len;
-      return {
-        x: a.x + (b.x - a.x) * t,
-        y: a.y + (b.y - a.y) * t,
-        z: a.z + (b.z - a.z) * t,
-        dx, dz, rx: dz, rz: -dx
-      };
-    };
-
-    // ---- street lighting -------------------------------------------------
-    const lampGap = edge.type === 'highway' ? 44 : edge.major ? 34 : 46;
-    let side = 1;
-    for (let s = 12; s < total - 10; s += lampGap) {
-      const p = at(s);
-      const off = hw + (edge.type === 'highway' ? 2.2 : 1.4);
-      const x = p.x + p.rx * side * off;
-      const z = p.z + p.rz * side * off;
-      const y = p.y + 0.16;
-      const h = edge.type === 'highway' ? 11 : edge.major ? 9 : 7.5;
-
-      const from = poleGeos.length;
-      const pole = new THREE.CylinderGeometry(0.11, 0.16, h, 6);
-      pole.translate(x, y + h / 2, z);
-      pushPole(tinted(pole, 0x545a60));
-
-      // curved arm reaching over the carriageway
-      const armLen = 2.6;
-      const arm = new THREE.BoxGeometry(armLen, 0.14, 0.14);
-      arm.translate(-armLen / 2, 0, 0);
-      const m = new THREE.Matrix4()
-        .makeTranslation(x, y + h, z)
-        .multiply(new THREE.Matrix4().makeRotationY(Math.atan2(p.rx * side, p.rz * side)));
-      arm.applyMatrix4(m);
-      pushPole(tinted(arm, 0x545a60));
-
-      const hx = x - p.rx * side * armLen * 0.9;
-      const hz = z - p.rz * side * armLen * 0.9;
-      lampHeads.push({
-        x: hx, y: y + h - 0.15, z: hz,
-        rot: Math.atan2(p.dx, p.dz),
-        poolY: p.y + (edge.layer ?? 0.05) + 0.04,
-        poolR: h * 0.85
-      });
-
-      breakables.push({
-        kind: 'lamba', x, y, z, height: h,
-        bucket: 'pole', from, to: poleGeos.length - 1,
-        box: colliders.add(x, z, 0.2, 0.2, 0),
-        lampIndex: lampHeads.length - 1,
-        colour: 0x545a60, headColour: 0x22252a
-      });
-      side *= -1;
+    this._stops = this._file(POINTS.busStops);
+    this._lit = new Map();
+    for (const l of network.lights) {
+      const k = Math.floor(l.x / SIZE) * 4096 + Math.floor(l.z / SIZE);
+      let a = this._lit.get(k);
+      if (!a) this._lit.set(k, (a = []));
+      a.push(l);
     }
 
-    // ---- pavement trees --------------------------------------------------
-    if (edge.type !== 'highway') {
-      const gap = edge.major ? 17 : 24;
-      for (let s = 8; s < total - 8; s += gap * randRange(rng, 0.75, 1.3)) {
-        for (const sd of [-1, 1]) {
-          if (rng() > (edge.major ? 0.72 : 0.42) * QUALITY.treeDensity) continue;
-          const p = at(s);
-          const off = hw + 0.4 + walk * randRange(rng, 0.35, 0.7);
-          const x = p.x + p.rx * sd * off;
-          const z = p.z + p.rz * sd * off;
-          if (Math.abs(x) > MAP.half || Math.abs(z) > MAP.half) continue;
-          if (inLandmark(x, z, 0.95)) continue;
-          const scale = randRange(rng, 0.8, 1.35);
-          trunks.push({ x, y: p.y + 0.16, z, s: scale, rot: rng() * Math.PI * 2 });
+    this.layer = streamer.add(new TileLayer({
+      name: 'esya', size: SIZE, radius: QUALITY.propNear, weight: 0.7,
+      build: (x, z, s, ix, iz) => this._tile(x, z, s, ix, iz),
+      dispose: (t) => this._drop(t)
+    }));
+  }
+
+  _file(points) {
+    const m = new Map();
+    for (const p of points) {
+      const k = Math.floor(p.x / SIZE) * 4096 + Math.floor(p.z / SIZE);
+      let a = m.get(k);
+      if (!a) m.set(k, (a = []));
+      a.push(p);
+    }
+    return m;
+  }
+
+  /** Room for something `r` across that is not tarmac and not a building. */
+  _clear(x, z, r, wall = r) {
+    if (isReserved(x, z)) return false;
+    const net = this.net;
+    if (net._find(x, z, undefined, false) && net._hit.d < net.seg.hw[net._hit.i] + r) return false;
+    let hit = false;
+    buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
+      if (hit) return;
+      const dx = x - BLD.x[j];
+      const dz = z - BLD.z[j];
+      const c = Math.cos(BLD.rot[j]);
+      const s = Math.sin(BLD.rot[j]);
+      if (Math.abs(dx * c - dz * s) < BLD.hw[j] + wall && Math.abs(dx * s + dz * c) < BLD.hd[j] + wall) hit = true;
+    });
+    return !hit;
+  }
+
+  /** Makes something breakable out of what `draw` writes to the mesher. */
+  _thing(items, o, hx, hz, rot, draw) {
+    o.start = M.v;
+    draw();
+    o.count = M.v - o.start;
+    o.box = this.colliders.add(o.x, o.z, hx, hz, rot);
+    items.push(o);
+    return o;
+  }
+
+  * _tile(x0, z0, size, ix, iz) {
+    M.reset();
+    const net = this.net;
+    const items = [];
+    const lamps = [];
+    const lenses = [];
+    const signals = [];
+    const cars = this.shells.map(() => []);
+    const wires = [];
+    const q = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+    const inside = (x, z) => x >= x0 && z >= z0 && x < x0 + size && z < z0 + size;
+    const cell = ix * 4096 + iz;
+
+    // ---- bus stops, with a shelter where the pavement has room
+    const stops = [];
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const p of this._stops.get((ix + a) * 4096 + iz + b) || []) stops.push(p);
+    for (const p of this._stops.get(cell) || []) {
+      const r = net.nearestRoad(p.x, p.z);
+      if (!r || r.deck) continue;
+      const e = net.edges[r.edge];
+      net.pointAlong(e, r.s, true, q);
+      let sd = (p.x - q.x) * -q.dz + (p.z - q.z) * q.dx >= 0 ? 1 : -1;
+      if (e.oneway) sd = 1;
+      const nx = -q.dz * sd;
+      const nz = q.dx * sd;
+      const off = e.width * 0.5 + 1.15;
+      const x = q.x + nx * off;
+      const z = q.z + nz * off;
+      if (!inside(x, z) || !this._clear(x, z, 0.5, 0.7)) continue;
+      const y = this.ground.heightAt(x, z);
+      // local +Z looks at the road
+      this._shelter(items, x, y, z, Math.atan2(-nx, -nz));
+      yield;
+    }
+
+    // ---- signals
+    for (const l of this._lit.get(cell) || []) {
+      const node = net.nodes[l.node];
+      for (let g = 0; g < 2; g++) {
+        for (const id of l.groups[g]) {
+          const e = net.edges[id];
+          const atA = e.a === node.id;
+          if (e.oneway && atA) continue;                 // nobody arrives this way
+          const mouth = (atA ? e.mouthA : e.mouthB) + 5.2;
+          if (e.length < mouth + 4) continue;
+          net.pointAlong(e, atA ? mouth : e.length - mouth, !atA, q);      // heading in
+          const hw = e.width * 0.5;
+          const x = q.x - q.dz * (hw + 0.45);
+          const z = q.z + q.dx * (hw + 0.45);
+          this._signal(items, lenses, x, this.ground.heightAt(x, z), z, q.dx, q.dz, Math.min(hw * (e.oneway ? 1.1 : 0.8), 4.6), l, g);
         }
       }
+      signals.push(l);
+      yield;
     }
 
-    // ---- bus shelters ----------------------------------------------------
-    if (edge.major && total > 120 && rng() < 0.55) {
-      const s = randRange(rng, 30, total - 30);
-      const p = at(s);
-      const sd = rng() > 0.5 ? 1 : -1;
-      const off = hw + 0.4 + walk * 0.55;
-      const x = p.x + p.rx * sd * off;
-      const z = p.z + p.rz * sd * off;
-      const rot = Math.atan2(p.dx, p.dz);
-      const m = new THREE.Matrix4()
-        .makeTranslation(x, p.y + 0.16, z)
-        .multiply(new THREE.Matrix4().makeRotationY(rot));
+    // ---- street by street
+    for (const id of net.edgesIn(x0, z0, x0 + size, z0 + size)) {
+      const e = net.edges[id];
+      if (e.tunnel) continue;
+      const rng = makeRng(id * 7919 + 13);
+      const hw = e.width * 0.5;
 
-      const roof = new THREE.BoxGeometry(1.9, 0.12, 5.2);
-      roof.translate(0, 2.5, 0);
-      roof.applyMatrix4(m);
-      furnitureGeos.push(tinted(roof, 0x39404a));
-
-      const back = new THREE.BoxGeometry(0.1, 2.1, 5.2);
-      back.translate(-sd * 0.85, 1.35, 0);
-      back.applyMatrix4(m);
-      furnitureGeos.push(tinted(back, 0x2f4a63));
-
-      for (const zz of [-2.4, 2.4]) {
-        const col = new THREE.BoxGeometry(0.12, 2.5, 0.12);
-        col.translate(sd * 0.85, 1.25, zz);
-        col.applyMatrix4(m);
-        furnitureGeos.push(tinted(col, 0x39404a));
+      // lamps, on alternate sides unless the other side is a central reserve
+      const L = lampSpots(e);
+      let side = rng() < 0.5 ? 1 : -1;
+      for (let n = 0; n < L.n; n++) {
+        net.pointAlong(e, L.s0 + n * L.gap, true, q);
+        if (e.oneway && e.major) side = 1; else side = -side;
+        const off = hw + (e.type === 'highway' ? 1.3 : e.walk ? 0.4 : 0.8);
+        const nx = -q.dz * side;
+        const nz = q.dx * side;
+        const x = q.x + nx * off;
+        const z = q.z + nz * off;
+        if (!inside(x, z) || !this._clear(x, z, 0.12, 0.15)) continue;
+        const k = e.type === 'highway' ? 1.35 : e.major ? 1.12 : 0.88;
+        const y = e.deck ? q.y + 0.1 : this.ground.heightAt(x, z);
+        lamps.push({ x, y, z, k, yaw: Math.atan2(-nx, -nz), py: q.y, slope: e, dx: q.dx, dz: q.dz, dy: slopeAt(net, e, L.s0 + n * L.gap, q.y) });
       }
-      const bench = new THREE.BoxGeometry(0.45, 0.1, 3.4);
-      bench.translate(-sd * 0.55, 0.5, 0);
-      bench.applyMatrix4(m);
-      furnitureGeos.push(tinted(bench, 0x7a5a3a));
-      colliders.add(x, z, 1.1, 2.7, rot);
-    }
 
-    // ---- parked cars -----------------------------------------------------
-    // Two wheels up on the kerb, the way half of Ankara parks. Keeping them
-    // out of the running lane means traffic and the player never clip them.
-    if (edge.type !== 'highway' && !edge.minor) {
-      for (let s = 14; s < total - 14; s += randRange(rng, 6.5, 15)) {
-        const sd = rng() > 0.5 ? 1 : -1;
-        if (rng() > 0.55) continue;
-        const p = at(s);
-        const off = hw + 0.15;
-        const x = p.x + p.rx * sd * off;
-        const z = p.z + p.rz * sd * off;
-        if (inLandmark(x, z, 0.9)) continue;
-        if (colliders.resolveCircle(x, z, 2.0)) continue;
-        const colour = randPick(rng, CAR_COLOURS);
-        const geo = parkedCarGeo(rng, colour);
-        const rot = Math.atan2(p.dx, p.dz) + (sd > 0 ? Math.PI : 0) + randRange(rng, -0.05, 0.05);
-        geo.applyMatrix4(
-          new THREE.Matrix4()
-            .makeTranslation(x, p.y + 0.1, z)
-            .multiply(new THREE.Matrix4().makeRotationY(rot))
-        );
-        const from = parkedGeos.length;
-        pushParked(geo);
-        breakables.push({
-          kind: 'park', x, y: p.y + 0.1, z, height: 1.5, yaw: rot,
-          bucket: 'parked', from, to: parkedGeos.length - 1,
-          box: colliders.add(x, z, 1.0, 2.2, rot),
-          colour
-        });
-      }
-    }
+      if (e.type === 'highway' || e.type === 'link' || e.deck || !e.walk) { yield; continue; }
 
-    // ---- bins and benches ------------------------------------------------
-    if (edge.type !== 'highway') {
-      for (let s = 20; s < total - 20; s += randRange(rng, 55, 130)) {
-        const p = at(s);
-        const sd = rng() > 0.5 ? 1 : -1;
-        const off = hw + 0.4 + walk * 0.5;
-        const x = p.x + p.rx * sd * off;
-        const z = p.z + p.rz * sd * off;
-        if (rng() > 0.5) {
-          const bin = new THREE.CylinderGeometry(0.34, 0.28, 0.9, 8);
-          bin.translate(x, p.y + 0.6, z);
-          furnitureGeos.push(tinted(bin, 0x2e6a4a));
-        } else {
-          const rot = Math.atan2(p.dx, p.dz);
-          const m = new THREE.Matrix4()
-            .makeTranslation(x, p.y + 0.16, z)
-            .multiply(new THREE.Matrix4().makeRotationY(rot));
-          const seat = new THREE.BoxGeometry(0.5, 0.09, 1.8);
-          seat.translate(0, 0.46, 0);
-          seat.applyMatrix4(m);
-          furnitureGeos.push(tinted(seat, 0x8a6a42));
-          const backr = new THREE.BoxGeometry(0.09, 0.5, 1.8);
-          backr.translate(-0.22, 0.72, 0);
-          backr.applyMatrix4(m);
-          furnitureGeos.push(tinted(backr, 0x8a6a42));
-        }
-      }
-    }
-
-    // ---- overhead power lines on the back streets ------------------------
-    if (edge.minor && total > 60) {
-      const sd = rng() > 0.5 ? 1 : -1;
-      let prev = null;
-      for (let s = 10; s < total - 6; s += 42) {
-        const p = at(s);
-        const off = hw + 0.4 + walk * 0.8;
-        const x = p.x + p.rx * sd * off;
-        const z = p.z + p.rz * sd * off;
-        const h = 8.4;
-        const pole = new THREE.CylinderGeometry(0.13, 0.19, h, 6);
-        pole.translate(x, p.y + h / 2, z);
-        poleGeos.push(tinted(pole, 0x6b6257));
-        const cross = new THREE.BoxGeometry(1.7, 0.1, 0.1);
-        cross.translate(x, p.y + h - 0.5, z);
-        cross.applyMatrix4(new THREE.Matrix4());
-        poleGeos.push(tinted(cross, 0x6b6257));
-        const top = new THREE.Vector3(x, p.y + h - 0.5, z);
-        if (prev) {
-          const sag = new THREE.Vector3().lerpVectors(prev, top, 0.5);
-          sag.y -= 1.1;
-          const curve = new THREE.QuadraticBezierCurve3(prev, sag, top);
-          const pts = curve.getPoints(6);
-          for (let i = 0; i < pts.length - 1; i++) {
-            wirePoints.push(pts[i].x, pts[i].y, pts[i].z, pts[i + 1].x, pts[i + 1].y, pts[i + 1].z);
+      // cars, two wheels up on the kerb
+      if (e.length > 34) {
+        const sides = e.width > 8.6 && !e.oneway ? [1, -1] : [e.oneway || rng() < 0.7 ? 1 : -1];
+        const full = e.major ? 0.34 : 0.3 + rng() * 0.45;
+        for (const sd of sides) {
+          for (let s = e.mouthA + 9; s < e.length - e.mouthB - 9; s += randRange(rng, 5.4, 7)) {
+            const die = rng();
+            const kind = Math.min(3, (rng() * rng() * 5) | 0);
+            const colour = randPick(rng, TRAFFIC_COLOURS);
+            const wob = randRange(rng, -0.04, 0.04);
+            if (die > full) continue;
+            net.pointAlong(e, s, true, q);
+            const nx = -q.dz * sd;
+            const nz = q.dx * sd;
+            const off = hw + 0.32;
+            const x = q.x + nx * off;
+            const z = q.z + nz * off;
+            if (!inside(x, z) || isReserved(x, z, 2)) continue;
+            if (net._find(q.x + nx * (hw + 1.2), q.z + nz * (hw + 1.2), undefined, true) && net._hit.d < net.seg.hw[net._hit.i] + 0.5) continue;
+            if (stops.some((p) => Math.hypot(p.x - x, p.z - z) < 13)) continue;
+            let blocked = false;
+            buildingsIn(x - 30, z - 30, x + 30, z + 30, (j) => {
+              const dx = x - BLD.x[j]; const dz = z - BLD.z[j];
+              const c = Math.cos(BLD.rot[j]); const sn = Math.sin(BLD.rot[j]);
+              if (Math.abs(dx * c - dz * sn) < BLD.hw[j] + 1.1 && Math.abs(dx * sn + dz * c) < BLD.hd[j] + 1.1) blocked = true;
+            });
+            if (blocked) continue;
+            const yaw = Math.atan2(q.dx, q.dz) + (sd > 0 ? 0 : Math.PI) + wob;
+            cars[kind].push({ x, z, y: q.y + 0.06, yaw, colour, lean: 0.075, dy: slopeAt(net, e, s, q.y) * (sd > 0 ? 1 : -1) });
           }
         }
-        prev = top;
       }
+      yield;
+
+      // skips, bins and benches
+      for (let s = 24 + rng() * 30; s < e.length - 18; s += randRange(rng, 45, 110)) {
+        const what = rng();
+        const sd = e.oneway || rng() > 0.5 ? 1 : -1;
+        net.pointAlong(e, s, true, q);
+        const nx = -q.dz * sd;
+        const nz = q.dx * sd;
+        const off = hw + (what < 0.45 ? 0.62 : 0.8);
+        const x = q.x + nx * off;
+        const z = q.z + nz * off;
+        if (!inside(x, z) || !this._clear(x, z, 0.3, 0.5)) continue;
+        if (cars.some((a) => a.some((c) => Math.hypot(c.x - x, c.z - z) < 3.4))) continue;
+        const y = this.ground.heightAt(x, z);
+        const yaw = Math.atan2(-nx, -nz);
+        if (what < 0.45) this._skip(items, x, y, z, yaw, rng() < 0.7 ? 0x3f7d4e : 0x7d8790);
+        else if (what < 0.75) this._bin(items, x, y, z);
+        else if (e.walk >= 2) this._bench(items, x, y, z, yaw + Math.PI);
+      }
+
+      // telegraph poles down the older back streets
+      if (e.minor && e.length > 50 && rng() < 0.42) {
+        const sd = rng() > 0.5 ? 1 : -1;
+        let prev = null;
+        for (let s = 9; s < e.length - 5; s += 34) {
+          net.pointAlong(e, s, true, q);
+          const off = hw + Math.max(0.7, e.walk - 0.15);
+          const x = q.x - q.dz * off * sd;
+          const z = q.z + q.dx * off * sd;
+          if (!this._clear(x, z, 0.2, 0.2)) { prev = null; continue; }
+          const y = this.ground.heightAt(x, z);
+          const yaw = Math.atan2(q.dx, q.dz);
+          if (inside(x, z)) {
+            this._thing(items, { kind: 'lamba', x, y, z, height: 8.2, colour: 0x6b6257 }, 0.18, 0.18, 0, () => {
+              M.colour(0x6b6257).column(x, y, z, 0.17, 0.11, 8.2, 6);
+              M.box(x, z, yaw, -0.85, 0.85, y + 7.5, y + 7.62, -0.06, 0.06, 'fblrtu', 0);
+            });
+          }
+          const cx = Math.cos(yaw); const cz = -Math.sin(yaw);
+          if (prev && inside(prev.x, prev.z)) {
+            for (const o of [-0.7, 0, 0.7]) wire(wires, prev.x + prev.cx * o, prev.y + 7.65, prev.z + prev.cz * o, x + cx * o, y + 7.65, z + cz * o, 0.9);
+            // and one to somebody's wall
+          }
+          prev = { x, y, z, cx, cz };
+        }
+      }
+      yield;
+    }
+
+    // ---- hand it all over
+    const root = new THREE.Group();
+    root.name = 'esya';
+    root.matrixAutoUpdate = false;
+    root.items = items;
+    root.cars = [];
+    root.x0 = x0; root.z0 = z0;
+    const geo = M.build();
+    if (geo) {
+      const mesh = new THREE.Mesh(geo, this.street);
+      mesh.name = 'esya';
+      mesh.matrixAutoUpdate = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      root.add(mesh);
+      for (const it of items) it.mesh = mesh;
+    }
+    yield;
+
+    const m = new THREE.Matrix4();
+    const E = new THREE.Euler(0, 0, 0, 'YXZ');
+    const Q = new THREE.Quaternion();
+    const P = new THREE.Vector3();
+    const S = new THREE.Vector3();
+    const col = new THREE.Color();
+    const inst = (g, mat, n, name) => {
+      const mesh = new THREE.InstancedMesh(g, mat, n);
+      mesh.name = name;
+      mesh.matrixAutoUpdate = false;
+      root.add(mesh);
+      return mesh;
+    };
+
+    if (lamps.length) {
+      const mesh = inst(this.lampGeo, this.street, lamps.length, 'lambalar');
+      mesh.castShadow = true;
+      const pools = QUALITY.lampPools ? inst(this.poolGeo, this.poolMaterial, lamps.length, 'isik') : null;
+      if (pools) { pools.renderOrder = 1; pools.visible = this.night.value > 0.02; root.pools = pools; }
+      lamps.forEach((l, i) => {
+        E.set(0, l.yaw, 0);
+        mesh.setMatrixAt(i, m.compose(P.set(l.x, l.y - 0.05, l.z), Q.setFromEuler(E), S.setScalar(l.k)));
+        const ref = [{ mesh, index: i }];
+        if (pools) {
+          const f = 1.9 * l.k;
+          // laid along the slope of the street
+          E.set(-Math.atan(l.dy), Math.atan2(l.dx, l.dz), 0);
+          pools.setMatrixAt(i, m.compose(P.set(l.x + Math.sin(l.yaw) * f, l.py + 0.05, l.z + Math.cos(l.yaw) * f), Q.setFromEuler(E), S.set(6.5 * l.k, 1, 8.5 * l.k)));
+          ref.push({ mesh: pools, index: i });
+        }
+        items.push({ kind: 'lamba', x: l.x, y: l.y, z: l.z, height: 8 * l.k, colour: STEEL, headColour: DARK, instances: ref, box: this.colliders.add(l.x, l.z, 0.16, 0.16) });
+      });
+      mesh.computeBoundingSphere();
+      pools?.computeBoundingSphere();
+    }
+
+    cars.forEach((a, k) => {
+      if (!a.length) return;
+      const mesh = inst(this.shells[k].geo, this.carPaint, a.length, 'park');
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const spec = CAR_BY_ID[this.shells[k].id];
+      a.forEach((c, i) => {
+        // up on the kerb with the right-hand wheels, and along the hill
+        E.set(-Math.atan(c.dy), c.yaw, c.lean);
+        mesh.setMatrixAt(i, m.compose(P.set(c.x, c.y, c.z), Q.setFromEuler(E), S.setScalar(1)));
+        mesh.setColorAt(i, col.setHex(c.colour));
+        const it = {
+          kind: 'park', x: c.x, y: c.y, z: c.z, height: 1.5, yaw: c.yaw, colour: c.colour,
+          instances: [{ mesh, index: i }], box: this.colliders.add(c.x, c.z, spec.width * 0.5, spec.length * 0.5, c.yaw)
+        };
+        items.push(it);
+        root.cars.push({ it, type: this.shells[k].id, mesh, index: i, matrix: mesh.instanceMatrix.array.slice(i * 16, i * 16 + 16), pitch: E.x, roll: c.lean, shown: true });
+      });
+      mesh.computeBoundingSphere();
+    });
+    yield;
+
+    if (lenses.length) {
+      const mesh = inst(this.lensGeo, this.lensMaterial, lenses.length, 'isiklar');
+      col.setHex(0x0c0c0c);
+      lenses.forEach((l, i) => {
+        E.set(0, l.yaw, 0);
+        mesh.setMatrixAt(i, m.compose(P.set(l.x, l.y, l.z), Q.setFromEuler(E), S.setScalar(1)));
+        mesh.setColorAt(i, col);
+        (l.item.instances ||= []).push({ mesh, index: i });
+      });
+      mesh.computeBoundingSphere();
+      root.lenses = lenses;
+      root.lensMesh = mesh;
+    }
+
+    if (wires.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3));
+      const line = new THREE.LineSegments(g, this.wireMaterial);
+      line.matrixAutoUpdate = false;
+      root.add(line);
+    }
+
+    for (const it of items) this.breakables.add(it);
+    this.group.add(root);
+    return root;
+  }
+
+  _drop(root) {
+    root.removeFromParent();
+    for (const it of root.items) {
+      this.breakables.remove(it);
+      this.colliders.remove(it.box);
+    }
+    for (const m of root.children) {
+      if (m.isInstancedMesh) m.dispose(); else m.geometry.dispose();
     }
   }
 
-  // --------------------------------------------------------- traffic lights
-  for (const light of network.lights) {
-    const node = network.nodes[light.node];
-    for (let gi = 0; gi < light.groups.length; gi++) {
-      for (const edgeId of light.groups[gi]) {
-        const e = network.edges[edgeId];
-        const fromA = e.a === node.id;
-        const p0 = fromA ? e.path[0] : e.path[e.path.length - 1];
-        const p1 = fromA ? e.path[1] : e.path[e.path.length - 2];
-        let dx = p1.x - p0.x;
-        let dz = p1.z - p0.z;
-        const len = Math.hypot(dx, dz) || 1;
-        dx /= len; dz /= len;
-        const rx = dz;
-        const rz = -dx;
-        const hw = e.width * 0.5;
-        const d = e.width * 0.5 * 1.28 + 5.5;
-        const x = node.x + dx * d + rx * (hw + 1.1);
-        const z = node.z + dz * d + rz * (hw + 1.1);
-        const y = node.y + 0.16;
+  // --------------------------------------------------------------- pieces
 
-        const H = 5.2;
-        const from = poleGeos.length;
-        const pole = new THREE.CylinderGeometry(0.1, 0.14, H, 6);
-        pole.translate(x, y + H / 2, z);
-        pushPole(tinted(pole, 0x3c4148));
+  _shelter(items, x, y, z, yaw) {
+    const s = Math.sin(yaw); const c = Math.cos(yaw);
+    const o = {
+      kind: 'durak', x, y, z, height: 2.5, yaw, colour: 0x39404a,
+      pieces: [
+        { y: y + 2.4, hx: 2, hy: 0.06, hz: 0.7, mass: 90, colour: 0x39404a, spread: 0.4 },
+        { y: y + 1.3, dz: -0.6, hx: 1.9, hy: 0.9, hz: 0.04, mass: 60, colour: 0x86a7b4, spread: 0.8, shape: 'glass' },
+        { y: y + 1.2, dx: 1.9, hx: 0.05, hy: 1.1, hz: 0.4, mass: 40, colour: 0xd8a02c, spread: 1 },
+        { y: y + 0.5, dz: -0.3, hx: 1.3, hy: 0.05, hz: 0.2, mass: 30, colour: 0x8a6a42, spread: 0.7 }
+      ]
+    };
+    this._thing(items, o, 2, 0.75, yaw, () => {
+      const box = (...a) => M.box(x, z, yaw, ...a, 0);
+      M.colour(0x39404a);
+      box(-2, 2, y + 2.4, y + 2.5, -0.8, 0.75, 'fblrtu');
+      for (const px of [-1.9, 1.84]) for (const pz of [-0.72, 0.55]) box(px, px + 0.07, y, y + 2.4, pz, pz + 0.07, 'fblr');
+      M.colour(0x9cb8c2);
+      box(-1.84, 1.84, y + 0.35, y + 2.15, -0.7, -0.67, 'fbt');
+      M.colour(0x8a6a42);
+      box(-1.3, 1.3, y + 0.45, y + 0.52, -0.55, -0.15, 'fblrtu');
+      // the poster at the end lights up at dusk
+      M.colour(0x2b3036);
+      box(1.72, 1.9, y + 0.3, y + 2.2, -0.62, 0.52, 'fbt');
+      glowing(() => { M.colour([0xd8a02c, 0x2f8f8a, 0xb8483a][(Math.abs(x * 7 + z) | 0) % 3]); box(1.7, 1.92, y + 0.42, y + 2.08, -0.54, 0.44, 'lr'); });
+      // the flag of the stop
+      M.colour(STEEL).column(x - 2.4 * c + 0.5 * s, y, z + 2.4 * s + 0.5 * c, 0.05, 0.05, 2.7, 5);
+    });
+  }
 
-        const armLen = Math.min(hw + 0.8, 6);
-        const arm = new THREE.BoxGeometry(armLen, 0.12, 0.12);
-        arm.translate(-armLen / 2, 0, 0);
-        arm.applyMatrix4(
-          new THREE.Matrix4()
-            .makeTranslation(x, y + H, z)
-            .multiply(new THREE.Matrix4().makeRotationY(Math.atan2(rx, rz)))
-        );
-        pushPole(tinted(arm, 0x3c4148));
-
-        const hx = x - rx * armLen * 0.85;
-        const hz = z - rz * armLen * 0.85;
-        const hy = y + H - 0.45;
-
-        const housing = new THREE.BoxGeometry(0.42, 1.25, 0.34);
-        housing.translate(hx, hy, hz);
-        housing.applyMatrix4(new THREE.Matrix4());
-        pushPole(tinted(housing, 0x22262b));
-
-        const lensFrom = signalLenses.length;
-        for (let lens = 0; lens < 3; lens++) {
-          signalLenses.push({
-            x: hx - dx * 0.2,
-            y: hy + 0.4 - lens * 0.4,
-            z: hz - dz * 0.2,
-            rot: Math.atan2(-dx, -dz),
-            light,
-            group: gi,
-            lens
-          });
-        }
-        breakables.push({
-          kind: 'lamba', x, y, z, height: H,
-          bucket: 'pole', from, to: poleGeos.length - 1,
-          box: colliders.add(x, z, 0.2, 0.2, 0),
-          lensFrom, lensCount: 3,
-          colour: 0x3c4148, headColour: 0x22262b
+  _signal(items, lenses, x, y, z, dx, dz, arm, light, group) {
+    const H = 5.3;
+    // local +Z faces the oncoming driver
+    const yaw = Math.atan2(-dx, -dz);
+    const lx = dz; const lz = -dx;            // towards the middle of the road
+    const o = { kind: 'lamba', x, y, z, height: H, colour: 0x3c4148, headColour: DARK };
+    const heads = [[x + lx * arm, y + H - 0.62, z + lz * arm, 1], [x, y + 2.6, z, 0.85]];
+    this._thing(items, o, 0.16, 0.16, 0, () => {
+      M.colour(0x3c4148).column(x, y, z, 0.13, 0.09, H, 6);
+      const a = Math.atan2(-lz, lx);
+      M.box(x, z, a, 0, arm + 0.2, y + H - 0.12, y + H, -0.05, 0.05, 'fblrtu', 0);
+      for (const h of heads) {
+        M.colour(DARK);
+        M.box(h[0], h[2], yaw, -0.21, 0.21, h[1] - 0.6, h[1] + 0.6, 0.08, 0.3, 'fblrtu', 0);
+        M.colour(0x14171a);
+        M.box(h[0], h[2], yaw, -0.32, 0.32, h[1] - 0.72, h[1] + 0.72, 0.05, 0.08, 'fblrtu', 0);
+      }
+    });
+    for (const h of heads) {
+      for (let k = 0; k < 3; k++) {
+        lenses.push({
+          x: h[0] + Math.sin(yaw) * 0.31, y: h[1] + 0.38 - k * 0.38, z: h[2] + Math.cos(yaw) * 0.31,
+          yaw, light, group, k, item: o
         });
       }
     }
   }
 
-  // ------------------------------------------------------- scattered trees
-  // Scattered near the streets rather than over the whole map: Ankara covers
-  // 90 km² here, and trees sprinkled uniformly over that would be invisible.
-  const treeTarget = QUALITY.trees;
-  const edges = network.edges;
-  let tries = 0;
-  while (trunks.length < treeTarget && tries < treeTarget * 8) {
-    tries++;
-    const edge = edges[Math.floor(rng() * edges.length)];
-    if (!edge || edge.path.length < 2) continue;
-    const p = edge.path[Math.floor(rng() * edge.path.length)];
-    const spread = randRange(rng, 14, 120);
-    const ang = rng() * Math.PI * 2;
-    const x = p.x + Math.cos(ang) * spread;
-    const z = p.z + Math.sin(ang) * spread;
-    if (Math.abs(x) > MAP.half || Math.abs(z) > MAP.half) continue;
-
-    const near = network.nearestRoad(x, z);
-    if (near && near.dist < near.halfWidth + 6) continue;
-    if (colliders.overlaps(x, z, 1.4, 1.4, 0, 0.5)) continue;
-    const green = ground.isGreen(x, z);
-    if (!green && rng() > 0.34) continue;
-    trunks.push({
-      x,
-      y: ground.heightAt(x, z),
-      z,
-      s: randRange(rng, green ? 0.9 : 0.65, green ? 1.6 : 1.15),
-      rot: rng() * Math.PI * 2
+  _skip(items, x, y, z, yaw, colour) {
+    this._thing(items, {
+      kind: 'cop', x, y, z, height: 1.2, yaw, colour,
+      pieces: [{ y: y + 0.65, hx: 0.85, hy: 0.5, hz: 0.5, mass: 130, colour, spread: 0.2 }, { y: y + 1.3, hx: 0.85, hy: 0.04, hz: 0.5, mass: 14, colour: DARK, spread: 0.8 }]
+    }, 0.85, 0.5, yaw, () => {
+      M.colour(colour).box(x, z, yaw, -0.85, 0.85, y + 0.18, y + 1.12, -0.5, 0.5, 'fblru', 0);
+      M.colour(colour, 0.72).box(x, z, yaw, -0.9, 0.9, y + 1.0, y + 1.1, -0.55, 0.55, 'fblrtu', 0);
+      M.colour(DARK).box(x, z, yaw, -0.8, 0.8, y + 1.1, y + 1.28, -0.46, 0.46, 'fblrt', 0);
+      for (const wx of [-0.7, 0.6]) M.box(x, z, yaw, wx, wx + 0.1, y, y + 0.2, -0.42, 0.42, 'fblr', 0);
     });
   }
 
-  // --------------------------------------------------------------- meshes
-  const sets = {};
-  const tiled = (geos, mat, name) => {
-    const set = mergeByTile(geos, mat, name);
-    group.add(set.group);
-    return set;
-  };
-  sets.pole = tiled(
-    poleGeos,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0.25 }),
-    'poles'
-  );
-  sets.furniture = tiled(
-    furnitureGeos,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
-    'furniture'
-  );
-  sets.parked = tiled(
-    parkedGeos,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 }),
-    'parked-cars'
-  );
-
-  // Resolve each breakable to the tile mesh its pieces landed in. Everything
-  // pushed for one object shares a position, so it shares a tile, and its
-  // vertices are one contiguous run inside that tile's buffer.
-  for (const b of breakables) {
-    if (!b.bucket) continue;
-    const set = sets[b.bucket];
-    const first = set?.placed[b.from];
-    if (!first || !first.mesh) { b.mesh = null; continue; }
-    b.mesh = first.mesh;
-    b.start = first.start;
-    let count = 0;
-    for (let i = b.from; i <= b.to; i++) count += set.placed[i]?.count ?? 0;
-    b.count = count;
-  }
-
-  if (wirePoints.length) {
-    const wg = new THREE.BufferGeometry();
-    wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePoints, 3));
-    const wires = new THREE.LineSegments(
-      wg,
-      new THREE.LineBasicMaterial({ color: 0x1c1e22, transparent: true, opacity: 0.75 })
-    );
-    wires.name = 'wires';
-    group.add(wires);
-  }
-
-  // ---- trees (instanced, one mesh per tile) ------------------------------
-  // Open-ended: the bottom cap is in the ground and the top one is inside the
-  // canopy, so between them they were twelve of the trunk's twenty-four
-  // triangles, times the three thousand trees in shot.
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.26, 3.0, 6, 1, true);
-  trunkGeo.translate(0, 1.5, 0);
-  const canopyGeo = new THREE.IcosahedronGeometry(2.15, 0);
-  canopyGeo.scale(1, 1.18, 1);
-  canopyGeo.translate(0, 4.1, 0);
-
-  const leaf = new THREE.Color();
-  const leafPalette = [0x4f7a37, 0x5f8a3c, 0x44682f, 0x6d8f45, 0x3d6b3a, 0x7a8f4a];
-  // colour and canopy scale are decided once, up front, so the trunk and the
-  // crown of the same tree agree even though they are built in two passes
-  for (const t of trunks) {
-    t.cs = [
-      t.s * randRange(rng, 0.85, 1.2),
-      t.s * randRange(rng, 0.85, 1.25),
-      t.s * randRange(rng, 0.85, 1.2)
-    ];
-    leaf.setHex(randPick(rng, leafPalette));
-    leaf.offsetHSL(0, randRange(rng, -0.06, 0.06), randRange(rng, -0.05, 0.05));
-    t.leaf = leaf.getHex();
-  }
-
-  const trunkSet = instanceByTile(
-    trunks, trunkGeo,
-    new THREE.MeshStandardMaterial({ color: 0x5c4632, roughness: 0.95 }),
-    'tree-trunks',
-    (t, i, dummy) => {
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(0, t.rot, 0);
-      dummy.scale.setScalar(t.s);
-      return null;
-    }
-  );
-  const canopySet = instanceByTile(
-    trunks, canopyGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, flatShading: true }),
-    'tree-canopies',
-    (t, i, dummy) => {
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(0, t.rot, 0);
-      dummy.scale.set(t.cs[0], t.cs[1], t.cs[2]);
-      return leaf.setHex(t.leaf);
-    }
-  );
-  for (const s2 of [trunkSet, canopySet]) {
-    for (const tile of s2.tiles) {
-      tile.mesh.castShadow = true;
-      tile.mesh.receiveShadow = true;
-    }
-    group.add(s2.group);
-  }
-  sets.trunk = trunkSet;
-  sets.canopy = canopySet;
-
-  trunks.forEach((t, i) => {
-    // A tree you can drive through is not a tree. Each one gets a trunk-sized
-    // collider and goes on the breakable list, so hitting it at speed snaps it
-    // instead of passing through as if it were a poster.
-    breakables.push({
-      kind: 'agac', x: t.x, y: t.y, z: t.z, height: 3.2 * t.s, scale: t.s,
-      leaf: t.leaf,
-      instances: [trunkSet.slots[i], canopySet.slots[i]].filter(Boolean),
-      box: colliders.add(t.x, t.z, 0.34 * t.s, 0.34 * t.s, 0)
+  _bin(items, x, y, z) {
+    this._thing(items, {
+      kind: 'cop', x, y, z, height: 1, colour: 0x2f6f78,
+      pieces: [{ y: y + 0.6, hx: 0.24, hy: 0.4, hz: 0.24, mass: 18, colour: 0x2f6f78, spread: 0.8, restitution: 0.3 }]
+    }, 0.24, 0.24, 0, () => {
+      M.colour(0x2f6f78).column(x, y + 0.2, z, 0.21, 0.26, 0.75, 8, true);
+      M.colour(DARK).column(x, y, z, 0.05, 0.05, 0.25, 4);
     });
-  });
+  }
 
-  // ---- lamp heads, light pools and signal lenses -------------------------
-  // Tiled like everything else: one instanced mesh per lamp for the whole map
-  // is one bounding sphere the size of Ankara, which can never be culled.
-  const headMat = new THREE.MeshStandardMaterial({
-    color: 0x22252a,
-    emissive: new THREE.Color(0xffd9a0),
-    emissiveIntensity: 0,
-    roughness: 0.5
-  });
-  const headGeo = new THREE.BoxGeometry(0.7, 0.16, 0.36);
-  sets.head = instanceByTile(lampHeads, headGeo, headMat, 'lamp-heads', (h, i, d) => {
-    d.position.set(h.x, h.y, h.z);
-    d.rotation.set(0, h.rot, 0);
-    d.scale.setScalar(1);
-    return null;
-  });
-  group.add(sets.head.group);
+  _bench(items, x, y, z, yaw) {
+    this._thing(items, {
+      kind: 'cop', x, y, z, height: 0.9, yaw, colour: 0x8a6a42,
+      pieces: [{ y: y + 0.5, hx: 0.9, hy: 0.05, hz: 0.24, mass: 26, colour: 0x8a6a42, spread: 0.6 }, { y: y + 0.8, hx: 0.9, hy: 0.2, hz: 0.04, mass: 16, colour: 0x8a6a42, spread: 0.9 }]
+    }, 0.9, 0.3, yaw, () => {
+      M.colour(0x9a7748);
+      for (const k of [-0.2, -0.03, 0.14]) M.box(x, z, yaw, -0.9, 0.9, y + 0.43, y + 0.48, k, k + 0.13, 'fblrtu', 0);
+      for (const k of [0.62, 0.8]) M.box(x, z, yaw, -0.9, 0.9, y + k, y + k + 0.13, -0.27, -0.23, 'fblrtu', 0);
+      M.colour(DARK);
+      for (const k of [-0.75, 0.68]) M.box(x, z, yaw, k, k + 0.07, y, y + 0.9, -0.27, 0.24, 'fblr', 0);
+    });
+  }
 
-  const poolGeo = new THREE.CircleGeometry(1, 14);
-  poolGeo.rotateX(-Math.PI / 2);
-  const poolMat = new THREE.MeshBasicMaterial({
-    map: softDotTexture(),
-    color: 0xffd9a0,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    toneMapped: false
-  });
-  sets.pool = instanceByTile(lampHeads, poolGeo, poolMat, 'lamp-pools', (h, i, d) => {
-    d.position.set(h.x, h.poolY, h.z);
-    d.rotation.set(0, h.rot, 0);
-    d.scale.setScalar(h.poolR);
-    return null;
-  });
-  for (const t of sets.pool.tiles) t.mesh.renderOrder = 1;
-  group.add(sets.pool.group);
+  // ---------------------------------------------------------------- frames
 
-  const lensGeo = new THREE.CircleGeometry(0.14, 10);
-  const lensMat = new THREE.MeshBasicMaterial({ vertexColors: false, toneMapped: false });
-  const dark = new THREE.Color(0x111111);
-  sets.lens = instanceByTile(signalLenses, lensGeo, lensMat, 'signal-lenses', (s2, i, d) => {
-    d.position.set(s2.x, s2.y, s2.z);
-    d.rotation.set(0, s2.rot, 0);
-    d.scale.setScalar(1);
-    return dark;
-  });
-  group.add(sets.lens.group);
-  // the signal update walks these, so each lens carries its own slot
-  signalLenses.forEach((s2, i) => { s2.slot = sets.lens.slots[i]; });
-
-  // ---- pedestrians -------------------------------------------------------
-  const pedestrians = createPedestrians(network, rng, ground);
-  group.add(pedestrians.group);
-
-  // The instanced bits that have to vanish along with their column. Trees
-  // filled theirs in as they were placed, so this must add to the list rather
-  // than replace it — clearing it left every felled tree still standing.
-  for (const b of breakables) {
-    if (!b.instances) b.instances = [];
-    if (b.lampIndex !== undefined) {
-      for (const set of [sets.head, sets.pool]) {
-        const slot = set.slots[b.lampIndex];
-        if (slot) b.instances.push(slot);
+  /** Turns every signal in sight to match the junction it belongs to. */
+  update() {
+    for (const root of this.group.children) {
+      if (!root.lenses) continue;
+      let dirty = false;
+      for (let i = 0; i < root.lenses.length; i++) {
+        const l = root.lenses[i];
+        const st = l.light.state[l.group];
+        if (l.was === st) continue;
+        l.was = st;
+        const on = (l.k === 0 && st === 'red') || (l.k === 1 && st === 'yellow') || (l.k === 2 && st === 'green');
+        root.lensMesh.setColorAt(i, on ? LENS[l.k] : UNLIT[l.k]);
+        dirty = true;
       }
-    }
-    if (b.lensFrom !== undefined) {
-      for (let i = 0; i < b.lensCount; i++) {
-        const slot = sets.lens.slots[b.lensFrom + i];
-        if (slot) b.instances.push(slot);
-      }
+      if (dirty) root.lensMesh.instanceColor.needsUpdate = true;
     }
   }
 
-  return {
-    group,
-    lampMaterial: headMat,
-    lampPoolMaterial: poolMat,
-    signalLenses,
-    tileSets: Object.values(sets),
-    pedestrians,
-    breakables,
-    treeCount: trunks.length
-  };
+  setNight(v) {
+    this.night.value = v;
+    this.poolMaterial.opacity = v * 0.5;
+    const on = v > 0.02;
+    if (on === this._on) return;
+    this._on = on;
+    for (const root of this.group.children) if (root.pools) root.pools.visible = on;
+  }
+
+  /**
+   * The parked cars close enough to be looked at. Their shells are put away
+   * and the caller draws the full model in their place.
+   */
+  closeCars(x, z, reach, max, out = []) {
+    out.length = 0;
+    for (const root of this.group.children) {
+      const gx = Math.max(root.x0 - x, 0, x - root.x0 - SIZE);
+      const gz = Math.max(root.z0 - z, 0, z - root.z0 - SIZE);
+      const by = Math.hypot(gx, gz) < reach + 20;
+      if (!by && !root.opened) continue;
+      root.opened = by;
+      for (const c of root.cars) {
+        const near = !c.it.gone && out.length < max && Math.hypot(c.it.x - x, c.it.z - z) < reach;
+        if (near) out.push(c);
+        if (c.it.gone || c.shown === !near) continue;
+        c.shown = !near;
+        const a = c.mesh.instanceMatrix.array;
+        if (near) a.fill(0, c.index * 16, c.index * 16 + 16); else a.set(c.matrix, c.index * 16);
+        c.mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    return out;
+  }
 }
 
-/** Walkers that shuffle along the pavements; purely cosmetic. */
-function createPedestrians(network, rng, ground) {
-  return new PedestrianCrowd(network, ground, rng);
+const LENS = [new THREE.Color(4.2, 0.25, 0.12), new THREE.Color(4.0, 2.2, 0.15), new THREE.Color(0.2, 3.4, 0.9)];
+const UNLIT = [new THREE.Color(0.07, 0.012, 0.01), new THREE.Color(0.06, 0.04, 0.008), new THREE.Color(0.008, 0.05, 0.02)];
+
+const _q = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+/** Climb of a street, metres per metre, at a point along it. */
+function slopeAt(net, e, s, y) {
+  const s2 = Math.min(e.length, s + 4);
+  net.pointAlong(e, s2, true, _q);
+  return s2 - s > 1 ? (_q.y - y) / (s2 - s) : 0;
+}
+
+/** Everything `draw` writes shines after dark. */
+function glowing(draw) {
+  const from = M.v;
+  draw();
+  for (let i = from; i < M.v; i++) M.uv[i * 2] = 2;
+}
+
+function wire(out, ax, ay, az, bx, by, bz, sag) {
+  const N = 5;
+  for (let i = 0; i < N; i++) {
+    for (const t of [i / N, (i + 1) / N]) {
+      out.push(ax + (bx - ax) * t, ay + (by - ay) * t - Math.sin(t * Math.PI) * sag, az + (bz - az) * t);
+    }
+  }
+}
+
+/** Plain vertex-coloured stuff whose marked parts (u = 2) light up at night. */
+function glowMaterial(night, o) {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
+  mat.defines = { ...mat.defines, USE_UV: '' };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uNight = night;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNight;')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * step(1.5, vUv.x) * uNight * 3.0;');
+  };
+  mat.customProgramCacheKey = () => 'glow';
+  return mat;
+}
+
+/** An eight-metre lamp: pole, arm over the road (+Z), and the head. */
+function lampGeometry() {
+  M.reset();
+  M.colour(STEEL).column(0, 0, 0, 0.12, 0.07, 7.8, 6);
+  M.colour(0x474d54).column(0, 0, 0, 0.17, 0.15, 0.7, 6);
+  M.colour(STEEL);
+  M.quad(-0.04, 7.7, 0, 0.04, 7.7, 0, 0.04, 8.05, 1.7, -0.04, 8.05, 1.7, 0, 0, 0, 0);
+  M.quad(0.04, 7.6, 0, -0.04, 7.6, 0, -0.04, 7.97, 1.7, 0.04, 7.97, 1.7, 0, 0, 0, 0);
+  M.quad(0.04, 7.6, 0, 0.04, 7.97, 1.7, 0.04, 8.05, 1.7, 0.04, 7.7, 0, 0, 0, 0, 0);
+  M.quad(-0.04, 7.97, 1.7, -0.04, 7.6, 0, -0.04, 7.7, 0, -0.04, 8.05, 1.7, 0, 0, 0, 0);
+  M.colour(0x30353a).box(0, 0, 0, -0.16, 0.16, 7.98, 8.12, 1.55, 2.3, 'fblrt', 0);
+  glowing(() => { M.colour(0xffd9a0).box(0, 0, 0, -0.14, 0.14, 7.97, 8.0, 1.6, 2.26, 'u', 0); });
+  return M.build();
+}
+
+/**
+ * A parked car in eighty-odd triangles: a real side profile, sides that lean
+ * in over the glass, dark arches and lamps. White, to be tinted per car.
+ */
+function carShell(spec) {
+  M.reset();
+  const L = spec.length / 2;
+  const W = spec.width / 2;
+  const r = spec.wheelRadius;
+  const low = 0.17;
+  const belt = (spec.rideHeight ?? 0.24) + spec.bodyHeight;
+  const roof = belt + spec.cabinHeight;
+  const bonnet = belt - 0.1;
+  const f = (v, d) => (v === undefined ? d : v);
+  const cb = f(spec.cabinBack, -L * 0.6);
+  const cf = f(spec.cabinFront, L * 0.3);
+  // side profile from the front bumper over the roof to the back, [z, y, half width]
+  const P = [
+    [L, low + 0.05, W * 0.86], [L, bonnet - 0.24, W * 0.88], [L * 0.9, bonnet - 0.06, W * 0.94], [cf + 0.35, bonnet + 0.05, W],
+    [cf - 0.35, roof - 0.04, W * 0.8], [cb + 0.55, roof, W * 0.8], [cb + 0.02, belt + 0.06, W * 0.96],
+    [-L * 0.94, belt - 0.02, W * 0.95], [-L, belt - 0.22, W * 0.9], [-L, low + 0.08, W * 0.86]
+  ];
+  if (cb < -L * 0.72) { P[5][0] = -L * 0.72; P[6][0] = -L * 0.93; P[7][0] = -L * 0.97; }
+  const glass = new Set([3, 5]);
+  for (let i = 0; i < P.length - 1; i++) {
+    const a = P[i]; const b = P[i + 1];
+    M.colour(glass.has(i) ? 0x1d262e : 0xffffff, glass.has(i) ? 1 : 1);
+    M.quad(-a[2], a[1], a[0], a[2], a[1], a[0], b[2], b[1], b[0], -b[2], b[1], b[0], 0, 0, 0, 0);
+  }
+  // flanks: from the sill to the waist, and the side glass above it
+  const waist = (z) => (z > cf + 0.35 ? bonnet - (z - cf - 0.35) * 0.08 : belt);
+  const sides = [-L, -L * 0.94, cb, cf + 0.35, L * 0.9, L];
+  for (const s of [1, -1]) {
+    for (let i = 0; i < sides.length - 1; i++) {
+      const z0 = sides[i]; const z1 = sides[i + 1];
+      if (z1 - z0 < 0.02) continue;
+      const w0 = i === 0 ? W * 0.9 : W; const w1 = i === sides.length - 2 ? W * 0.9 : W;
+      M.colour(0xffffff);
+      const q = [[s * w0, low, z0], [s * w1, low, z1], [s * w1 * 0.985, waist(z1), z1], [s * w0 * 0.985, waist(z0), z0]];
+      if (s > 0) q.reverse();
+      M.quad(...q[0], ...q[1], ...q[2], ...q[3], 0, 0, 0, 0);
+    }
+    const g = [[s * W * 0.985, belt - 0.01, cb + 0.02], [s * W * 0.985, belt - 0.01, cf + 0.3], [s * W * 0.8, roof - 0.05, cf - 0.35], [s * W * 0.8, roof - 0.03, Math.max(cb + 0.5, -L * 0.72)]];
+    if (s > 0) g.reverse();
+    M.colour(0x1d262e);
+    M.quad(...g[0], ...g[1], ...g[2], ...g[3], 0, 0, 0, 0);
+    for (const wz of [spec.wheelBase / 2, -spec.wheelBase / 2]) wheel(s * (W - 0.02), r, wz, r, s);
+    // lamps, front and back
+    M.colour(0xe9eef0);
+    M.box(0, 0, 0, s > 0 ? W * 0.5 : -W * 0.86, s > 0 ? W * 0.86 : -W * 0.5, bonnet - 0.3, bonnet - 0.16, L - 0.05, L + 0.015, 'f', 0);
+    M.colour(0x8a1712);
+    M.box(0, 0, 0, s > 0 ? W * 0.56 : -W * 0.88, s > 0 ? W * 0.88 : -W * 0.56, belt - 0.34, belt - 0.18, -L - 0.015, -L + 0.05, 'b', 0);
+  }
+  M.colour(0x202326);
+  M.box(0, 0, 0, -W * 0.8, W * 0.8, low, low + 0.2, L - 0.1, L + 0.02, 'ft', 0);
+  M.box(0, 0, 0, -W * 0.8, W * 0.8, low, low + 0.2, -L - 0.02, -L + 0.1, 'bt', 0);
+  M.colour(0xe8e8e4);
+  M.box(0, 0, 0, -0.26, 0.26, low + 0.22, low + 0.33, L, L + 0.025, 'f', 0);
+  M.box(0, 0, 0, -0.26, 0.26, low + 0.3, low + 0.41, -L - 0.025, -L, 'b', 0);
+  return M.build();
+}
+
+function wheel(x, y, z, r, s) {
+  const N = 9;
+  const disc = (rad, off, hex) => {
+    M.colour(hex);
+    const c = M.vert(x + s * off, y, z, s, 0, 0, 0, 0);
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      M.vert(x + s * off, y + Math.sin(a) * rad, z + Math.cos(a) * rad, s, 0, 0, 0, 0);
+    }
+    for (let i = 0; i < N; i++) if (s > 0) M.tri(c, c + i + 2, c + i + 1); else M.tri(c, c + i + 1, c + i + 2);
+  };
+  disc(r * 1.12, 0.012, 0x0c0d0e);
+  disc(r * 0.62, 0.024, 0x9a9fa5);
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { QUALITY } from '../quality.js';
-import { facadePalette } from '../textures.js';
+import { PANE_GLSL, cityNight } from './facades.js';
+import { linear } from './mesher.js';
 
 /**
  * What an apartment wall is made of, where a car meets one.
@@ -51,34 +52,48 @@ const PLASTER = 0.025 / THICK;
  */
 export function brickMaterial(material, { facade }) {
   material.onBeforeCompile = (sh) => {
-    sh.uniforms.uPlaster = material.userData.plaster;
+    if (facade) {
+      sh.uniforms.uNight = cityNight;
+      sh.uniforms.uShop = material.userData.shop;
+    }
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
-attribute float aVar;
-${facade ? 'attribute vec4 aUvRect;\nattribute vec3 aCol;' : 'attribute float aFade;\nvarying float vFade;'}
+${facade ? `attribute vec2 aVar;
+attribute vec4 aUvRect;
+attribute vec3 aCol;
+attribute vec4 aTint;
+varying vec4 vTint;
+varying float vSky;` : 'attribute float aVar;\nattribute float aFade;\nvarying float vFade;'}
 varying vec3 vBrick;
 varying vec3 vBrickCol;
 varying float vBrickVar;`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>
 vBrick = position;
-vBrickVar = aVar;
-${facade ? 'vBrickCol = aCol;' : 'vFade = aFade;\nvBrickCol = vec3(1.0);'}
+${facade ? 'vBrickVar = aVar.x;\nvSky = aVar.y;\nvTint = aTint;\nvBrickCol = aCol;' : 'vBrickVar = aVar;\nvFade = aFade;\nvBrickCol = vec3(1.0);'}
 ${facade ? `vec2 brickUv = aUvRect.xy + (position.xy + 0.5) * aUvRect.zw;
 #ifdef USE_MAP
 vMapUv = (mapTransform * vec3(brickUv, 1.0)).xy;
 #endif
-#ifdef USE_EMISSIVEMAP
-vEmissiveMapUv = (emissiveMapTransform * vec3(brickUv, 1.0)).xy;
-#endif` : ''}`);
+` : ''}`);
     const anchor = facade ? '#include <map_fragment>' : '#include <color_fragment>';
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform vec3 uPlaster;
 varying vec3 vBrick;
 varying vec3 vBrickCol;
 varying float vBrickVar;
-${facade ? '' : 'varying float vFade;'}`)
-      .replace(anchor, `${anchor}
+${facade ? `varying vec4 vTint;
+varying float vSky;
+uniform float uShop;
+${PANE_GLSL}` : 'varying float vFade;'}`)
+      .replace(anchor, `${facade ? `
+// the skin of the wall, exactly as the city's own material draws it
+vec4 skin = texture2D(map, vMapUv);
+float pane = smoothstep(0.72, 0.95, skin.a);
+vec3 paneGlow;
+vec4 look = paneLook(vMapUv * 4.0, vTint.w, uShop, paneGlow);
+diffuseColor.rgb = skin.rgb * mix(vec3(1.0), vTint.rgb, 1.0 - smoothstep(0.12, 0.4, skin.a)) * mix(0.62, 1.0, vSky);
+diffuseColor.rgb = mix(diffuseColor.rgb, mix(look.rgb, skin.rgb * 0.55, uShop), pane);
+diffuseColor.a = 1.0;` : anchor}
 ${facade ? '' : `// dissolving: a stable screen-space dither eats the piece away, so it
 // fades without being transparent (no sorting, no depth trouble)
 if (vFade < 0.999) {
@@ -107,11 +122,13 @@ float brickOuter = step(0.4995, vBrick.z);
   diffuseColor.rgb = mix(side, diffuseColor.rgb, brickOuter);
 }`);
     if (facade) {
-      sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= brickOuter;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, 0.07, pane * brickOuter);')
+        .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance = (paneGlow * pane * 1.5
+  + skin.rgb * step(0.56, skin.a) * step(skin.a, 0.7) * uNight * 1.6 * uShop) * brickOuter;`);
     }
   };
-  material.userData.plaster = { value: new THREE.Color(0xd8d0c0) };
+  material.userData.shop = { value: 0 };
   material.customProgramCacheKey = () => (facade ? 'brick-facade' : 'brick-rubble');
   return material;
 }
@@ -119,8 +136,10 @@ float brickOuter = step(0.4995, vBrick.z);
 /** A unit box whose instances carry a brick tint and a facade UV patch. */
 function brickGeometry(capacity, facade) {
   const geo = new THREE.BoxGeometry(1, 1, 1);
-  geo.setAttribute('aVar', new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1));
+  geo.setAttribute('aVar', new THREE.InstancedBufferAttribute(new Float32Array(capacity * (facade ? 2 : 1)), facade ? 2 : 1));
   if (facade) {
+    // plaster colour of the building, and its random seed
+    geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4).fill(1), 4));
     geo.setAttribute('aUvRect', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4));
     // the colour of the bit of facade each brick was cut from (linear)
     geo.setAttribute('aCol', new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3));
@@ -137,25 +156,6 @@ export function rubbleGeometry(capacity) {
   return geo;
 }
 
-/**
- * The pixels of a facade texture, read once, so a brick can be given the
- * colour of exactly the patch of apartment it stands in for.
- */
-function facadePixels(tex) {
-  const img = tex?.image;
-  if (!img || !img.width) return null;
-  if (img._px) return img._px;
-  try {
-    const c = img.getContext ? img : null;
-    const ctx = c?.getContext('2d');
-    if (!ctx) return null;
-    img._px = { w: img.width, h: img.height, d: ctx.getImageData(0, 0, img.width, img.height).data };
-  } catch {
-    img._px = null;
-  }
-  return img._px;
-}
-
 const _lum = [];
 /**
  * The colour of a rectangle of facade, as an sRGB hex.
@@ -165,21 +165,24 @@ const _lum = [];
  * one in the middle by brightness wins, which is always a colour that is
  * really there — the white of the wall, the black of the glass.
  */
-function sampleFacade(px, u0, v0, du, dv, fallback) {
-  if (!px) return fallback;
+function sampleFacade(px, u0, v0, du, dv, tint) {
   _lum.length = 0;
+  const tr = (tint >> 16) / 255;
+  const tg = ((tint >> 8) & 255) / 255;
+  const tb = (tint & 255) / 255;
   for (let j = 0; j < 3; j++) {
     for (let i = 0; i < 4; i++) {
       const u = u0 + du * (i + 0.5) / 4;
       const v = v0 + dv * (j + 0.5) / 3;
-      const x = Math.min(px.w - 1, Math.floor((((u % 1) + 1) % 1) * px.w));
-      // canvas textures are flipped: v = 1 is the top row
-      const y = Math.min(px.h - 1, Math.floor((1 - (((v % 1) + 1) % 1)) * px.h));
-      const k = (y * px.w + x) * 4;
-      const r = px.d[k];
-      const g = px.d[k + 1];
-      const b = px.d[k + 2];
-      _lum.push({ l: r * 0.3 + g * 0.59 + b * 0.11, hex: (r << 16) | (g << 8) | b });
+      const x = Math.min(px.width - 1, Math.floor((((u % 1) + 1) % 1) * px.width));
+      const y = Math.min(px.height - 1, Math.floor((((v % 1) + 1) % 1) * px.height));
+      const k = (y * px.width + x) * 4;
+      let r = px.data[k];
+      let g = px.data[k + 1];
+      let b = px.data[k + 2];
+      // plaster takes the building's colour, glass has none of its own
+      if (px.data[k + 3] < 66) { r *= tr; g *= tg; b *= tb; } else if (px.data[k + 3] > 215) { r = 38; g = 42; b = 46; }
+      _lum.push({ l: r * 0.3 + g * 0.59 + b * 0.11, hex: ((r | 0) << 16) | ((g | 0) << 8) | (b | 0) });
     }
   }
   _lum.sort((a, b) => a.l - b.l);
@@ -216,8 +219,6 @@ export class Masonry {
     this.hideCell = null;
     /** facade key -> the facade's own material, set by the game */
     this.facades = {};
-    /** where clones go so they light up at night with the rest */
-    this.nightList = null;
     /** One instanced layer per facade, made the first time it is needed. */
     this.layers = new Map();
 
@@ -230,16 +231,8 @@ export class Masonry {
     this._c = new THREE.Color();
   }
 
-  /**
-   * @param {Record<string, THREE.MeshStandardMaterial>} materials facade
-   *   materials by bucket key
-   * @param {THREE.Material[]} [nightList] the list whose emissive is driven
-   *   after dark
-   */
-  setFacades(materials, nightList) {
-    this.facades = materials;
-    this.nightList = nightList ?? null;
-  }
+  /** @param {Record<string, THREE.MeshStandardMaterial>} materials one per skin */
+  setFacades(materials) { this.facades = materials; }
 
   /** Room left for new bricks. */
   get room() {
@@ -251,12 +244,10 @@ export class Masonry {
     if (L) return L;
     const src = this.facades[bucket];
     const cap = Math.max(800, Math.ceil(this.capacity * 0.6));
-    const mat = brickMaterial(src ? src.clone() : new THREE.MeshStandardMaterial({ color: 0xd8d0c0 }), { facade: !!src?.map });
+    const mat = brickMaterial(src.clone(), { facade: true });
     mat.side = THREE.FrontSide;
-    const pal = bucket === 'shop' ? { wall: '#8d8a84' } : facadePalette(bucket);
-    mat.userData.plaster.value.set(pal.wall);
-    if (src && this.nightList) this.nightList.push(mat);
-    const mesh = new THREE.InstancedMesh(brickGeometry(cap, !!src?.map), mat, cap);
+    mat.userData.shop.value = bucket.startsWith('dukkan') ? 1 : 0;
+    const mesh = new THREE.InstancedMesh(brickGeometry(cap, true), mat, cap);
     mesh.name = `masonry-${bucket}`;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -265,11 +256,7 @@ export class Masonry {
     mesh.count = 0;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.scene.add(mesh);
-    L = {
-      mesh, cap, used: 0, free: [], facade: !!src?.map,
-      plaster: new THREE.Color(pal.wall).getHex(),
-      px: facadePixels(src?.map)
-    };
+    L = { mesh, cap, used: 0, free: [], px: src.map.image };
     this.layers.set(bucket, L);
     return L;
   }
@@ -290,7 +277,10 @@ export class Masonry {
   strike(item, wall, u, blow, shape) {
     if (this.capacity <= 0) return null;
     const st = this._state(item, wall);
-    const L = this._layer(wall.bucket ?? 'shop');
+    const L = this._layer(wall.bucket);
+    // on a hill the pavement climbs the wall: hit it where the car is
+    const up = (wall.g0 ?? 0) + ((wall.g1 ?? 0) - (wall.g0 ?? 0)) * Math.max(0, Math.min(1, u / st.span));
+    shape = { ...shape, yc: shape.yc + Math.max(0, up) };
     const reach = shape.rx + 1.3;
     const c0 = Math.max(0, Math.floor((u - reach) / st.cw));
     const c1 = Math.min(st.cols - 1, Math.floor((u + reach) / st.cw));
@@ -395,6 +385,18 @@ export class Masonry {
     return { removed: falling.length, from: c0, to: c1 };
   }
 
+  /** Takes down every brick of a building whose street is being let go. */
+  release(item) {
+    for (const wall of item.walls) {
+      const st = wall.masonry;
+      if (!st) continue;
+      const L = this._layer(wall.bucket);
+      for (const row of st.byRow) for (const b of row) this._release(L, b);
+      L.mesh.instanceMatrix.needsUpdate = true;
+      wall.masonry = null;
+    }
+  }
+
   /** True when a column of a wall has been rebuilt in brick. */
   isBrick(wall, c) {
     return !!wall.masonry?.colOn[c];
@@ -434,6 +436,8 @@ export class Masonry {
     const varA = geo.attributes.aVar;
     const uvA = geo.attributes.aUvRect;
     const colA = geo.attributes.aCol;
+    const tintA = geo.attributes.aTint;
+    const tint = linear(wall.tint);
     const len = st.cw / st.perBrick;
     const left = c * st.cw;
     for (let r = 0; r < st.rows; r++) {
@@ -441,28 +445,22 @@ export class Masonry {
       const add = (a, l) => {
         const b = { u: a + l / 2, len: l, alive: true, idx: -1, luck: luckAt(item, wall.face, r, a + l / 2) };
         b.idx = this._alloc(L);
-        varA.array[b.idx] = Math.random();
+        varA.array[b.idx * 2] = Math.random();
+        // as shaded as the wall was at this height
+        varA.array[b.idx * 2 + 1] = 0.42 + 0.24 * ((r + 0.5) / st.rows);
         // the patch of facade this brick stands in for
         const texW = wall.texW ?? 13.6;
         const texH = wall.texH ?? 12;
-        const u0 = a / texW;
+        const u0 = (wall.u0 ?? 0) + a / texW;
         const v0 = (wall.v0 ?? 0) + (r * st.rowH) / texH;
         const du = l / texW;
         const dv = st.rowH / texH;
-        if (uvA) {
-          uvA.array[b.idx * 4] = u0;
-          uvA.array[b.idx * 4 + 1] = v0;
-          uvA.array[b.idx * 4 + 2] = du;
-          uvA.array[b.idx * 4 + 3] = dv;
-        }
+        uvA.array.set([u0, v0, du, dv], b.idx * 4);
+        tintA.array.set([tint[0] / 255, tint[1] / 255, tint[2] / 255, wall.seed], b.idx * 4);
         // and the colour it is, all the way through
-        b.colour = sampleFacade(L.px, u0, v0, du, dv, L.plaster);
-        if (colA) {
-          this._c.setHex(b.colour);
-          colA.array[b.idx * 3] = this._c.r;
-          colA.array[b.idx * 3 + 1] = this._c.g;
-          colA.array[b.idx * 3 + 2] = this._c.b;
-        }
+        b.colour = sampleFacade(L.px, u0, v0, du, dv, wall.tint);
+        this._c.setHex(b.colour);
+        colA.array.set([this._c.r, this._c.g, this._c.b], b.idx * 3);
         this._place(item, wall, st, L, b, r);
         row.push(b);
       };
@@ -478,8 +476,9 @@ export class Masonry {
     }
     L.mesh.instanceMatrix.needsUpdate = true;
     varA.needsUpdate = true;
-    if (uvA) uvA.needsUpdate = true;
-    if (colA) colA.needsUpdate = true;
+    uvA.needsUpdate = true;
+    colA.needsUpdate = true;
+    tintA.needsUpdate = true;
   }
 
   /** True where course `r` has something solid at `u`. */
@@ -598,7 +597,7 @@ export class Masonry {
         hx: b.len / 2, hy: st.rowH / 2, hz: THICK / 2,
         yaw,
         // falls the colour of the part of the building it came out of
-        colour: b.colour ?? L.plaster,
+        colour: b.colour ?? wall.tint,
         mass: 4.2 * (b.len / BRICK),
         fadeAt,
         fadeFor,

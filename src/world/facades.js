@@ -421,6 +421,7 @@ export const ROOFS = [0x94563f, 0x8a4c3a, 0x9d6548, 0x7f4c3d, 0x96593f, 0x70493e
 const px = QUALITY.preset === 'dusuk' ? 256 : QUALITY.tier === 'mobile' ? 512 : 1024;
 let stack = null;
 const uNight = { value: 0 };
+export { uNight as cityNight };
 
 /** Paints every skin. A generator, because it is a second's work on a phone. */
 export function* paintSkins() {

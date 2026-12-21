@@ -53,8 +53,8 @@ export class Vehicle {
     this._tmp = new THREE.Vector3();
   }
 
-  reset(x, z, yaw = 0) {
-    this.position.set(x, this.world.ground.heightAt(x, z), z);
+  reset(x, z, yaw = 0, y = undefined) {
+    this.position.set(x, this.world.ground.heightAt(x, z, y), z);
     this.velocity.set(0, 0, 0);
     this.yaw = yaw;
     this.yawRate = 0;
@@ -130,7 +130,8 @@ export class Vehicle {
     const speed = this.speed;
 
     // ------------------------------------------------------------ surface
-    const near = network.nearestRoad(this.position.x, this.position.z);
+    const near = network.nearestRoad(this.position.x, this.position.z, this.position.y);
+    this.road = near;
     this.onRoad = !!near && near.dist < near.halfWidth + 0.6;
     const offRoadGrip = spec.id === 'suv' ? 0.86 : 0.62;
     this.surfaceGrip = damp(this.surfaceGrip, this.onRoad ? 1 : offRoadGrip, 6, dt);
@@ -244,7 +245,7 @@ export class Vehicle {
     this.yaw = wrapAngle(this.yaw + this.yawRate * dt);
 
     // ------------------------------------------------------------- gravity
-    const n = ground.normalAt(this.position.x, this.position.z, 2.2);
+    const n = ground.normalAt(this.position.x, this.position.z, 2.2, this._tmp, this.position.y);
     const slopeAx = G * n.x * 0.92;
     const slopeAz = G * n.z * 0.92;
 
@@ -329,7 +330,8 @@ export class Vehicle {
     const halfTrack = spec.width * 0.42;
     const wheelGround = (f, r) => ground.heightAt(
       this.position.x + this._fwd.x * halfWB2 * f + this._right.x * halfTrack * r,
-      this.position.z + this._fwd.z * halfWB2 * f + this._right.z * halfTrack * r
+      this.position.z + this._fwd.z * halfWB2 * f + this._right.z * halfTrack * r,
+      this.position.y
     );
     const hFL = wheelGround(1, -1);
     const hFR = wheelGround(1, 1);
@@ -440,7 +442,7 @@ export class Vehicle {
       const wx = this.position.x + this._fwd.x * z2 - this._right.x * x1;
       const wz = this.position.z + this._fwd.z * z2 - this._right.z * x1;
 
-      const want = ground.heightAt(wx, wz) + (d.radius ?? spec.wheelRadius);
+      const want = ground.heightAt(wx, wz, this.position.y) + (d.radius ?? spec.wheelRadius);
       const travel = clamp(want - (this.position.y + y2), -0.22, 0.22);
       holder.position.y = damp(holder.position.y, d.baseY + travel, 14, dt);
     }

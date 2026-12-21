@@ -30,7 +30,18 @@ export class RoadNetwork {
     this._buildGraph();
     this._indexSegments();
     this._placeTrafficLights();
+    // where each arm's own tarmac begins, out from the middle of the junction
+    for (const e of this.edges) {
+      e.mouthA = this._mouth(this.nodes[e.a], e);
+      e.mouthB = this._mouth(this.nodes[e.b], e);
+    }
     return this;
+  }
+
+  _mouth(node, edge) {
+    let r = 0;
+    for (const id of node.edges) if (id !== edge.id) r = Math.max(r, this.edges[id].width * 0.5);
+    return r;
   }
 
   // ------------------------------------------------------------------ graph

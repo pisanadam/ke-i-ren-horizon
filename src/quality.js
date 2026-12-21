@@ -21,6 +21,9 @@ export const PRESET_NAMES = {
 const PROFILES = {
   dusuk: {
     tier: 'mobile',
+    leafCards: 9,
+    treeFar: 450,
+    propNear: 180,
     pixelRatio: 1,
     shadowMap: 1024,
     shadowExtent: 90,
@@ -51,6 +54,9 @@ const PROFILES = {
   },
   orta: {
     tier: 'mobile',
+    leafCards: 13,
+    treeFar: 600,
+    propNear: 230,
     pixelRatio: 1.15,
     shadowMap: 1024,
     shadowExtent: 105,
@@ -81,6 +87,9 @@ const PROFILES = {
   },
   yuksek: {
     tier: 'desktop',
+    leafCards: 20,
+    treeFar: 900,
+    propNear: 360,
     pixelRatio: 1.5,
     shadowMap: 2048,
     shadowExtent: 160,
@@ -111,6 +120,9 @@ const PROFILES = {
   },
   cokyuksek: {
     tier: 'desktop',
+    leafCards: 24,
+    treeFar: 1050,
+    propNear: 420,
     pixelRatio: 1.75,
     shadowMap: 2048,
     shadowExtent: 190,
@@ -141,6 +153,9 @@ const PROFILES = {
   },
   ultra: {
     tier: 'desktop',
+    leafCards: 28,
+    treeFar: 1300,
+    propNear: 520,
     pixelRatio: 2,
     shadowMap: 4096,
     shadowExtent: 230,

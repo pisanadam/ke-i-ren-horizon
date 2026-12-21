@@ -54,6 +54,9 @@ export class Buildings {
     this.group.name = 'buildings';
     this.group.matrixAutoUpdate = false;
     this.material = cityMaterial();
+    /** For squares with a building that has been driven into: walls have backs. */
+    this.opened = cityMaterial();
+    this.opened.side = THREE.DoubleSide;
     this.count = BLD.n;
 
     this.far = streamer.add(new TileLayer({
