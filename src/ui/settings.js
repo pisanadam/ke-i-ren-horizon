@@ -1,6 +1,6 @@
 import { QUALITY, PRESET, PRESET_KEYS, PRESET_NAMES, PRESET_LIVE } from '../quality.js';
 
-const KEY = 'ankara-surus-ayarlar';
+const KEY = 'kecioren-ayarlar';
 
 /**
  * Settings, laid out the way Minecraft lays out its video options: a grid of
@@ -18,8 +18,8 @@ const DEFS = [
     // the one this load was built with, whichever way it was chosen
     def: () => PRESET,
     note: 'Düşük, Orta, Yüksek, Çok yüksek ve Ultra. Çözünürlük, gölge, yansıma ve ' +
-      'görüş mesafesi hemen değişir; bina ve ağaç sayısı, yakın apartman ayrıntısı, ' +
-      'gölge haritası ve tuğla sayısı sayfa yeniden yüklenince uygulanır.'
+      'efektler hemen değişir; binaların ne kadar uzağa kurulduğu, yakın apartman ' +
+      'ayrıntısı ve gölge haritası sayfa yeniden yüklenince uygulanır.'
   },
   {
     tab: 'video', key: 'viewDistance', label: 'Görüş mesafesi', live: true,
@@ -27,9 +27,9 @@ const DEFS = [
       { v: 1, t: 'Kısa' }, { v: 2, t: 'Normal' },
       { v: 3, t: 'Uzak' }, { v: 4, t: 'Çok uzak' }, { v: 5, t: 'Aşırı' }
     ],
-    def: () => QUALITY.chunkRadius,
-    note: 'Zeminin ne kadar uzağa örüleceği ve şehrin ne kadarının çizileceği. ' +
-      'Dünya tek seferde kurulur; bu ayar yalnızca ne kadarının çizildiğini belirler.'
+    def: () => 3,
+    note: 'Sokakların, binaların ve ağaçların çevrende ne kadar uzağa kurulacağı. ' +
+      'Uzak ayarlar daha çok bellek ve ekran kartı ister.'
   },
   {
     tab: 'video', key: 'shadows', label: 'Gölgeler', live: true,
@@ -79,10 +79,10 @@ const DEFS = [
   {
     tab: 'video', key: 'farClip', label: 'Maks. görüş uzaklığı', live: true,
     values: [
-      { v: 600, t: '600 m' }, { v: 1200, t: '1,2 km' }, { v: 2000, t: '2 km' },
-      { v: 3200, t: '3,2 km' }, { v: 6000, t: '6 km' }
+      { v: 1200, t: '1,2 km' }, { v: 2000, t: '2 km' }, { v: 3200, t: '3,2 km' },
+      { v: 6000, t: '6 km' }, { v: 9000, t: '9 km' }
     ],
-    def: () => 6000,
+    def: () => 9000,
     note: 'Bu mesafeden ötesi hiç çizilmez. Düşürmek uzak şehir siluetini kırpar ama çok hızlandırır.'
   },
   {
@@ -100,7 +100,7 @@ const DEFS = [
       { v: 10, t: 'Çok' }, { v: 16, t: 'Aşırı' }
     ],
     def: () => Math.max(3, Math.min(10, (navigator.hardwareConcurrency || 4))),
-    note: 'Zemin, görüş mesafesi kadar parça parça örülür. Bu değer her karede ' +
+    note: 'Şehir, sen ilerledikçe parça parça kurulur. Bu değer her karede ' +
       'buna en fazla kaç milisaniye ayrılacağını söyler: yüksek değer daha hızlı ' +
       'yüklenir ama kare hızını takabilir.'
   },
@@ -123,11 +123,6 @@ const DEFS = [
   {
     tab: 'video', key: 'fps', label: 'FPS göstergesi', live: true,
     values: [{ v: 1, t: 'Açık' }, { v: 0, t: 'Kapalı' }],
-    def: () => 1
-  },
-  {
-    tab: 'video', key: 'buildings', label: 'Bina yoğunluğu', reload: true,
-    values: [{ v: 0.4, t: 'Az' }, { v: 0.7, t: 'Normal' }, { v: 1, t: 'Yoğun' }, { v: 1.4, t: 'Çok yoğun' }],
     def: () => 1
   },
   {
@@ -206,7 +201,7 @@ export class Settings {
      * exists because knowing *which* five of twelve to move is the hard part.
      * The two that cost the most for what they give — resolution and the
      * shadow map — come down furthest, and the shape of the city is left alone
-     * so it still looks like Ankara.
+     * so it still looks like itself.
      */
     document.getElementById('settings-fast')?.addEventListener('click', () => {
       Object.assign(this.values, {
@@ -393,11 +388,8 @@ export class Settings {
     g.renderer.shadowMap.enabled = v.shadows > 0;
     if (g.skyEnv) g.skyEnv.setShadowQuality?.(v.shadows);
 
-    if (g.terrain) g.terrain.radius = v.viewDistance;
+    g.city?.setViewDistance(v.viewDistance);
     g.streamBudget = v.streamBudget;
-    // the city is merged per tile, so the same setting decides how much of it
-    // is submitted for drawing at all
-    if (g.tiles) g.tiles.distance = [0, 850, 1300, 1900, 2600, 3600][v.viewDistance] ?? 1900;
     if (g.skyEnv) g.skyEnv.fogScale = v.fog;
 
     if (g.reflections) {
@@ -420,7 +412,7 @@ export class Settings {
       });
     }
     if (g.traffic) g.traffic.setDensity?.(v.traffic);
-    if (g.props?.pedestrians) g.props.pedestrians.setDensity?.(v.pedestrians);
+    g.pedestrians?.setDensity(v.pedestrians);
     if (g.effects) g.effects.setLevels?.(v.particles, v.skidMarks);
 
     document.getElementById('perf')?.classList.toggle('hidden', !v.fps);

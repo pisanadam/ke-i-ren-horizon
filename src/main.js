@@ -1,24 +1,17 @@
 import * as THREE from 'three';
 import './styles.css';
 
-import { RoadNetwork } from './world/network.js';
-import { Ground } from './world/ground.js';
-import { TerrainChunks } from './world/terrainChunks.js';
-import { buildRoads } from './world/roads.js';
-import { buildBuildings } from './world/buildings.js';
-import { buildProps } from './world/props.js';
-import { buildLandmarks, buildTeleferik } from './world/landmarks.js';
-import { Metro } from './world/metro.js';
+import { City } from './world/city.js';
 import { buildRamps } from './world/ramps.js';
-import { ColliderGrid } from './world/colliders.js';
 import { SkyEnv } from './world/skyEnv.js';
 import { Reflections, markReflective } from './world/reflections.js';
 import { RigidWorld } from './world/rigid.js';
 import { Breakables } from './world/breakables.js';
 import { Masonry, brickMaterial, rubbleGeometry } from './world/masonry.js';
 import { ApartmentDetail } from './world/apartmentDetail.js';
-import { TileWorld } from './world/tiles.js';
-import { ZONES, SPAWN_POINTS, LANDMARKS, DISTRICT_GRIDS } from './world/mapData.js';
+import { PedestrianCrowd } from './world/pedestrianCrowd.js';
+import { SPAWN_POINTS, LANDMARKS, FESTIVAL } from './world/mapData.js';
+import { coverAt, COVER, quarterAt } from './world/cityData.js';
 import { findRoute, TURN_LABEL, TURN_ARROW } from './world/route.js';
 import {
   RaceGates, RaceSession, prepareAll, loadBests, saveBest,
@@ -47,65 +40,24 @@ import { Coop } from './net/coop.js';
 // Every visitor to the published site meets in this one public world. The
 // WebRTC room still elects a temporary relay player, but nobody has to type a
 // code or press a multiplayer button.
-const PUBLIC_WORLD_ROOM = '928417';
+const PUBLIC_WORLD_ROOM = '064010';
 import { RtcTransport } from './net/rtc.js';
-import { clamp, damp, lerp } from './util/math.js';
+import { clamp, damp, lerp, makeRng } from './util/math.js';
 import { installTouchGuards } from './util/touchGuards.js';
 import { QUALITY, IS_TOUCH } from './quality.js';
 
-// Showroom spot: on the ramp below Estergon Kalesi, castle in the backdrop.
-const SHOWCASE = { x: 556, z: -184, yaw: -0.55 };
-
 /** How fast you have to be going, in m/s, to take each thing out. */
-const NEED_SPEED = { lamba: 5, agac: 7, park: 8, bina: 22 };
+const NEED_SPEED = { cop: 3, lamba: 5, durak: 6, agac: 7, park: 8, bina: 22 };
 /** Below going through, the speed at which a wall still loses a few bricks. */
 const CHIP_SPEED = 9;
 /** What is left of your speed once you have. */
-const TOLL = { lamba: 0.94, agac: 0.86, park: 0.76, bina: 0.42 };
+const TOLL = { cop: 0.98, lamba: 0.94, durak: 0.9, agac: 0.86, park: 0.76, bina: 0.42 };
 /** And what it costs your own bodywork, as a share of the speed you hit it at. */
-const DENT_TOLL = { lamba: 0.42, agac: 0.55, park: 0.62, bina: 0.38 };
+const DENT_TOLL = { cop: 0.2, lamba: 0.42, durak: 0.4, agac: 0.55, park: 0.62, bina: 0.38 };
 /** How long the wreck lies there before you are given a car back. */
 const WRECK_TIME = 3.6;
 /** What a wreck asks of the physics: nothing, with the brakes on. */
 const DEAD_INPUT = { steer: 0, throttle: 0, brake: 1, handbrake: true };
-
-/**
- * How far each layer of the city is worth drawing, as a share of the view
- * distance.
- *
- * Measured: the roof clutter alone was 385k triangles a frame — more than the
- * facades under it — because water tanks two kilometres away were being drawn
- * at full detail to occupy a pixel. Silhouette (facades, roofs, tarmac, tree
- * canopies) keeps the full horizon; the small stuff stops where it stops
- * being resolvable.
- */
-const LAYER_RANGE = {
-  'roof-details': 0.30,
-  balconies: 0.32,
-  'lamp-pools': 0.26,
-  // Pairs that belong together get the same reach, or you get the half of one
-  // that is left: a lamp head floating where its pole stopped, a canopy over
-  // no trunk, a signal lens beside no signal.
-  'lamp-heads': 0.40,
-  poles: 0.40,
-  'signal-lenses': 0.34,
-  furniture: 0.34,
-  'tree-trunks': 0.60,
-  'tree-canopies': 0.60,
-  'parked-cars': 0.40,
-  markings: 0.42,
-  kerb: 0.50,
-  pavement: 0.62,
-  shops: 0.85
-};
-
-/**
- * Layers with no business in the shadow map. Both of these are lit decals —
- * the pool of light a lamp throws on the tarmac and the lens of a signal —
- * so casting a shadow from them is not a saving, it is a bug waiting.
- * Trees are not on this list: their shadows are the ones you actually notice.
- */
-const NO_SHADOW_LAYERS = new Set(['lamp-pools', 'signal-lenses']);
 
 class Game {
   constructor() {
@@ -118,7 +70,6 @@ class Game {
     this._msDraw = 0;
     this.msUpdate = 0;
     this.msDraw = 0;
-    this._lensTimer = 0;
     this._showcaseAngle = 0;
     this._hornWas = false;
     this.waypoint = null;
@@ -159,7 +110,7 @@ class Game {
     // read it from.
     let aa = true;
     try {
-      const saved = JSON.parse(localStorage.getItem('ankara-surus-ayarlar') || '{}');
+      const saved = JSON.parse(localStorage.getItem('kecioren-ayarlar') || '{}');
       if (saved.antialias === 0) aa = false;
     } catch { /* bozuk kayıt kenarları yumuşak bıraksın */ }
     this.renderer = new THREE.WebGLRenderer({
@@ -178,7 +129,7 @@ class Game {
     this.renderer.toneMappingExposure = 1.0;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.4, 6000);
+    this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.4, 9000);
 
     window.addEventListener('resize', () => this._onResize());
     document.addEventListener('visibilitychange', () => {
@@ -204,128 +155,37 @@ class Game {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     };
 
-    await step(6, 'Ankara yol ağı çiziliyor…');
-    this.network = new RoadNetwork().build();
-
-    await step(20, 'Ankara ovası ve tepeleri şekilleniyor…');
-    this.ground = new Ground(this.network);
-    this.colliders = new ColliderGrid();
-    this.backdrop = this.ground.buildBackdrop();
-    this.scene.add(this.backdrop);
-    this.terrain = new TerrainChunks(this.ground, this.scene);
-
-    await step(34, 'Asfalt döşeniyor…');
-    this.roadGroup = buildRoads(this.network);
-    this.scene.add(this.roadGroup);
-
+    this.city = new City(this.scene);
+    await this.city.build(
+      (done, label) => step(3 + done * 62, label),
+      (ground) => this._makeBreakables(ground)
+    );
+    const { city } = this;
+    this.network = city.network;
+    this.ground = city.ground;
+    this.colliders = city.colliders;
+    this.landmarks = city.landmarks;
+    this.teleferik = city.teleferik;
+    this.props = city.props;
     this.world = {
       network: this.network,
       ground: this.ground,
       colliders: this.colliders
     };
-
-    await step(46, 'Estergon Kalesi ve şehir hastanesi kuruluyor…');
-    const landmarks = buildLandmarks(this.ground, this.colliders);
-    this.scene.add(landmarks.group);
-    this.landmarks = landmarks;
-
-    await step(52, 'Teleferik hattı geriliyor…');
-    this.teleferik = buildTeleferik(this.ground);
-    this.scene.add(this.teleferik.group);
-
     this.scene.add(buildRamps(this.ground, this.colliders));
 
-    await step(60, 'Metro hatları döşeniyor…');
-    this.metro = new Metro(this.ground, this.colliders, this.network);
-    this.scene.add(this.metro.group);
+    this.masonry.setFacades(city.buildings.bricks);
 
-    await step(68, 'Apartmanlar dikiliyor…');
-    const buildings = buildBuildings(this.network, this.ground, this.colliders);
-    this.scene.add(buildings.group);
-    this.buildings = buildings;
-
-    await step(82, 'Ağaçlar, direkler ve lambalar…');
-    const props = buildProps(this.network, this.ground, this.colliders);
-    this.scene.add(props.group);
-    this.props = props;
-
-    // Loose objects: everything that gets knocked down lands in here.
-    this.rigid = new RigidWorld(this.ground, this.scene);
-    this.breakables = new Breakables(this.rigid);
-    for (const b of props.breakables) this.breakables.add(b);
-    for (const b of buildings.breakables) this.breakables.add(b);
-    // Walls come apart as bricks, and the bricks get a pool of their own: a
-    // hole is a couple of hundred of them, and they must not push the wreck
-    // of a car out of the shared one.
-    const rubbleMax = QUALITY.rubble ?? 150;
-    this.brickRubble = new RigidWorld(this.ground, this.scene, {
-      max: rubbleMax,
-      life: 60,
-      name: 'brick-rubble',
-      geometry: rubbleGeometry(rubbleMax),
-      // plaster on the face that was outside, brick and mortar on the rest
-      material: brickMaterial(
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 }),
-        { facade: false }
-      )
-    });
-    const masonry = new Masonry(this.scene, this.brickRubble);
-    masonry.setFacades(buildings.bucketMaterials, buildings.nightMaterials);
-    this.breakables.setMasonry(masonry);
-    // the blocks around you, modelled: sills, surrounds, ledges, entrances
-    this.apartmentDetail = new ApartmentDetail(this.scene, this.breakables);
-    this.breakables.onWallChanged = (item) => this.apartmentDetail.invalidate(item);
-    // With a wall missing you look straight through the shell, so the facades
-    // stop culling their back faces the first time one is opened up.
-    this.breakables.onOpened = () => {
-      if (this._facadesOpen) return;
-      this._facadesOpen = true;
-      for (const m of buildings.materials || []) {
-        m.side = THREE.DoubleSide;
-        m.needsUpdate = true;
-      }
-    };
-    this.breakables.onBreak = (item, blow) => {
-      let hard = Math.min(1, (blow?.speed ?? 8) / 28);
-      // Another player's crash: as loud and as shaky as it is close to you.
-      // Across town it is only the dust.
-      if (blow?.remote) {
-        const me = this.state === 'foot' ? this.onFoot?.position : this.vehicle?.position;
-        const d = me ? Math.hypot((blow.x ?? item.x) - me.x, (blow.z ?? item.z) - me.z) : 999;
-        hard *= Math.max(0, 1 - d / 90);
-      }
-      // one crash a frame however many things went down at once, or ploughing
-      // into a row of parked cars fires a dozen overlapping sounds
-      if (hard > 0.02) this._crash = Math.max(this._crash ?? 0, hard);
-      this._crashKind = item.kind;
-      this.rig?.addShake(Math.min(0.7, hard) * this.shakeScale);
-
-      // dust: masonry throws up a cloud, a lamp post barely anything
-      const dust = { bina: 44, park: 12, agac: 16, lamba: 6 }[item.kind] ?? 8;
-      this.effects?.burst(
-        blow?.x ?? item.x,
-        (blow?.y ?? item.y) + 0.8,
-        blow?.z ?? item.z,
-        Math.round(dust * (0.5 + hard)),
-        {
-          vx: blow?.vx ?? 0,
-          vz: blow?.vz ?? 0,
-          spread: item.kind === 'bina' ? 3.4 : 1.8,
-          lift: item.kind === 'bina' ? 4.5 : 2.4,
-          size: item.kind === 'bina' ? 2.2 : 1.3,
-          life: item.kind === 'bina' ? 2.2 : 1.2,
-          tint: item.kind === 'agac' ? [0.42, 0.55, 0.3] : [0.76, 0.73, 0.68]
-        }
-      );
-    };
-
-    await step(90, 'Trafik akıyor…');
+    await step(68, 'Trafik akıyor…');
     this.skyEnv = new SkyEnv(this.scene, this.renderer);
     this.effects = new Effects(this.scene);
     this.traffic = new Traffic(this.world, this.scene);
     this.traffic.rigid = this.rigid;
+    this.traffic.props = city.props;
     this.scene.add(this.traffic.group);
-    this.props.pedestrians.onHit = (person, speed) => {
+    this.pedestrians = new PedestrianCrowd(this.network, this.ground, makeRng(4207));
+    this.scene.add(this.pedestrians.group);
+    this.pedestrians.onHit = (person, speed) => {
       const hard = Math.min(1, speed / 24);
       this.audio?.thud(Math.max(0.22, hard));
       this.rig?.addShake(hard * 0.42 * this.shakeScale);
@@ -346,38 +206,14 @@ class Game {
     markReflective(this.skyEnv.sky, true);
     markReflective(this.skyEnv.stars, true);
     markReflective(this.skyEnv.moon, true);
-    markReflective(this.backdrop);
-    markReflective(this.roadGroup);
-    markReflective(this.terrain.group);
-    markReflective(buildings.group);
-    markReflective(landmarks.group);
-    this.terrain.onChunk = (mesh) => markReflective(mesh);
+    markReflective(city.backdrop);
+    markReflective(city.landmarks.group);
+    const mirrored = new Set(['uzak-bina', 'yakin-bina', 'uzak-zemin', 'yakin-zemin']);
+    city.streamer.onTile = (tile, layer) => {
+      if (mirrored.has(layer.name)) markReflective(tile);
+    };
 
-    // Everything static is merged one tile at a time rather than into a
-    // handful of map-sized meshes, so the renderer can throw away what is
-    // behind you and the view-distance setting can switch off the rest.
-    this.tiles = new TileWorld();
-    // The sun's shadow box is a square around the car; anything whose bounding
-    // sphere cannot reach into it has nothing to cast and no reason to be
-    // drawn a second time. The diagonal is what has to be cleared, not the side.
-    this.tiles.shadowDistance = (this.skyEnv?.shadowExtent ?? QUALITY.shadowExtent) * 1.45;
-    for (const set of this.roadGroup.userData.tileSets || []) {
-      this.tiles.add(set, { range: LAYER_RANGE[set.group.name] ?? 1, casts: false });
-    }
-    for (const set of buildings.tileSets || []) {
-      this.tiles.add(set, { range: LAYER_RANGE[set.group.name] ?? 1 });
-    }
-    for (const set of this.metro.tileSets || []) {
-      this.tiles.add(set, { range: LAYER_RANGE[set.group.name] ?? 1 });
-    }
-    for (const set of props.tileSets || []) {
-      this.tiles.add(set, {
-        range: LAYER_RANGE[set.group.name] ?? 1,
-        casts: !NO_SHADOW_LAYERS.has(set.group.name)
-      });
-    }
-
-    await step(96, 'Araçlar hazırlanıyor…');
+    await step(72, 'Araçlar hazırlanıyor…');
     this.audio = new AudioEngine();
     this.input = new Input();
     this.input.bind(window);
@@ -413,6 +249,7 @@ class Game {
     this._joinPublicWorld();
     this.raceGates = new RaceGates(this.scene);
     this._bindRaces();
+    this._bindMetro();
 
     document.getElementById('btn-fullscreen').addEventListener('click', () => this.toggleFullscreen());
     document.getElementById('btn-settings').addEventListener('click', () => this.openSettings());
@@ -423,9 +260,77 @@ class Game {
     // click that follows a fast tap, and the minimap is tapped in a hurry
     this.minimap.canvas.addEventListener('pointerup', () => this.openMap());
 
+    const home = this._laneSpot(FESTIVAL.x, FESTIVAL.z, 0);
+    await city.preload(home.x, home.z, (f) => step(76 + f * 23, 'Mahalleler yerleşiyor…'));
     await step(100, 'Hazır!');
     document.getElementById('loading').classList.add('hidden');
     this.toGarage(true);
+  }
+
+  /** Everything that gets knocked down, and what happens when it is. */
+  _makeBreakables(ground) {
+    // Loose objects: everything that gets knocked down lands in here.
+    this.rigid = new RigidWorld(ground, this.scene);
+    this.breakables = new Breakables(this.rigid);
+    // Walls come apart as bricks, and the bricks get a pool of their own: a
+    // hole is a couple of hundred of them, and they must not push the wreck
+    // of a car out of the shared one.
+    const rubbleMax = QUALITY.rubble ?? 150;
+    this.brickRubble = new RigidWorld(ground, this.scene, {
+      max: rubbleMax,
+      life: 60,
+      name: 'brick-rubble',
+      geometry: rubbleGeometry(rubbleMax),
+      // plaster on the face that was outside, brick and mortar on the rest
+      material: brickMaterial(
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 }),
+        { facade: false }
+      )
+    });
+    this.masonry = new Masonry(this.scene, this.brickRubble);
+    this.breakables.setMasonry(this.masonry);
+    // the blocks around you, modelled: sills, surrounds, ledges, entrances
+    this.apartmentDetail = new ApartmentDetail(this.scene, this.breakables);
+    this.breakables.onWallChanged = (item) => this.apartmentDetail.invalidate(item);
+    // With a wall missing you look straight through the shell, so the tile
+    // that house is part of stops culling its back faces.
+    this.breakables.onOpened = (item) => {
+      if (item.mesh) item.mesh.material = this.city.buildings.opened;
+    };
+    this.breakables.onBreak = (item, blow) => {
+      let hard = Math.min(1, (blow?.speed ?? 8) / 28);
+      // Another player's crash: as loud and as shaky as it is close to you.
+      // Across town it is only the dust.
+      if (blow?.remote) {
+        const me = this.state === 'foot' ? this.onFoot?.position : this.vehicle?.position;
+        const d = me ? Math.hypot((blow.x ?? item.x) - me.x, (blow.z ?? item.z) - me.z) : 999;
+        hard *= Math.max(0, 1 - d / 90);
+      }
+      // one crash a frame however many things went down at once, or ploughing
+      // into a row of parked cars fires a dozen overlapping sounds
+      if (hard > 0.02) this._crash = Math.max(this._crash ?? 0, hard);
+      this._crashKind = item.kind;
+      this.rig?.addShake(Math.min(0.7, hard) * this.shakeScale);
+
+      // dust: masonry throws up a cloud, a lamp post barely anything
+      const dust = { bina: 44, park: 12, agac: 16, durak: 9, lamba: 6, cop: 4 }[item.kind] ?? 8;
+      this.effects?.burst(
+        blow?.x ?? item.x,
+        (blow?.y ?? item.y) + 0.8,
+        blow?.z ?? item.z,
+        Math.round(dust * (0.5 + hard)),
+        {
+          vx: blow?.vx ?? 0,
+          vz: blow?.vz ?? 0,
+          spread: item.kind === 'bina' ? 3.4 : 1.8,
+          lift: item.kind === 'bina' ? 4.5 : 2.4,
+          size: item.kind === 'bina' ? 2.2 : 1.3,
+          life: item.kind === 'bina' ? 2.2 : 1.2,
+          tint: item.kind === 'agac' ? [0.42, 0.55, 0.3] : [0.76, 0.73, 0.68]
+        }
+      );
+    };
+    return this.breakables;
   }
 
   // ---------------------------------------------------------------- player
@@ -483,9 +388,9 @@ class Game {
     if (keepPlace && prev) {
       this.vehicle.position.copy(prev.position);
       this.vehicle.yaw = prev.yaw;
-      this.vehicle.position.y = this.ground.heightAt(prev.position.x, prev.position.z);
+      this.vehicle.position.y = this.ground.heightAt(prev.position.x, prev.position.z, prev.position.y);
     } else {
-      this._placeOnRoad(SHOWCASE.x, SHOWCASE.z, SHOWCASE.yaw);
+      this._toShowroom();
     }
     this.effects?.clearSkids();
     // the lamps sit at this car's corners, so the rig is rebuilt with it
@@ -628,31 +533,27 @@ class Game {
     this._ambientAcc = 0;
 
     const p = this.vehicle.position;
-    let built = 0;
-    for (const g of DISTRICT_GRIDS) {
-      const dx = Math.abs(p.x - g.x) / (g.w * 0.5 + 500);
-      const dz = Math.abs(p.z - g.z) / (g.h * 0.5 + 500);
-      const d = Math.max(dx, dz);
-      if (d < 1) built = Math.max(built, 1 - d * d);
-    }
+    // houses and trees within earshot, counted rather than looked up
     let green = 0;
-    for (const l of LANDMARKS) {
-      if (!l.green) continue;
-      const d = Math.hypot(p.x - l.x, p.z - l.z) / (l.radius * 2.2);
-      if (d < 1) green = Math.max(green, 1 - d);
+    for (let a = 0; a < 6; a++) {
+      const c = coverAt(p.x + Math.cos(a) * 70, p.z + Math.sin(a) * 70);
+      if (c >= COVER.park && c <= COVER.mezarlik) green += 1 / 6;
     }
-    // open countryside counts as green too
-    green = Math.max(green, (1 - built) * 0.55);
+    const near = this.breakables.near(p.x, p.z, 60, (this._nearList ??= []), true);
+    let built = 0;
+    for (const it of near) if (it.kind === 'bina') built++;
+    near.length = 0;
+    built = clamp(built / 14, 0, 1);
+    green = Math.max(green, (1 - built) * 0.45);
 
-    this._ambientEnv = { builtUp: built, green, night: 1 - (this.skyEnv?.lightsOn ?? 0 ? 0 : 1) };
-    this._ambientEnv.night = clamp(this.skyEnv?.lightsOn ?? 0, 0, 1);
+    this._ambientEnv = { builtUp: built, green, night: clamp(this.skyEnv?.lightsOn ?? 0, 0, 1) };
     this.audio.updateAmbient(dt, this._ambientEnv);
   }
 
   // ------------------------------------------------------------- on foot
   /**
    * The E key. What it does depends on where you are standing: get out of
-   * the car, get back in, board a waiting train, or step off one.
+   * the car, get back in, or go down to the metro.
    */
   _interact() {
     if (this.state === 'driving') {
@@ -669,25 +570,12 @@ class Game {
     }
     if (this.state !== 'foot') return;
 
-    if (this.onFoot.riding) {
-      this.onFoot.alight(this.metro);
-      this.hud.showToast('Metrodan indin', 1.8);
-      this.rig.snapToActor(this.onFoot);
-      return;
-    }
-    const platform = this.onFoot.nearestPlatform(this.metro);
-    const train = this.onFoot.trainAt(this.metro, platform);
-    if (train) {
-      this.onFoot.board(train);
-      this.hud.showToast(`${train.line.id} hattına bindin`, 2.4);
-      this.audio.blip(720, 0.12, 0.06);
-      return;
-    }
     if (this.onFoot.nearestCar(this.vehicle)) {
       this._enterCar();
       return;
     }
-    if (platform) this.hud.showToast('Tren bekleniyor…', 1.6);
+    const station = this._nearestStation();
+    if (station) this._openMetro(station);
   }
 
   _exitCar() {
@@ -704,7 +592,6 @@ class Game {
   _enterCar() {
     this.state = 'driving';
     this.onFoot.active = false;
-    this.onFoot.riding = null;
     this.onFoot.group.visible = false;
     this.input.releaseAll();
     this.rig.snapTo(this.vehicle);
@@ -719,19 +606,87 @@ class Game {
     if (this.state === 'driving' && Math.abs(this.vehicle.speedKmh) < 6) {
       text = 'E — araçtan in';
     } else if (this.state === 'foot') {
-      if (this.onFoot.riding) text = 'E — metrodan in';
-      else if (this.onFoot.nearestCar(this.vehicle)) text = 'E — araca bin';
+      if (this.onFoot.nearestCar(this.vehicle)) text = 'E — araca bin';
       else {
-        const platform = this.onFoot.nearestPlatform(this.metro);
-        if (platform) {
-          text = this.onFoot.trainAt(this.metro, platform)
-            ? 'E — metroya bin'
-            : `${platform.stop.name} · tren bekleniyor`;
-        }
+        const st = this._nearestStation();
+        if (st) text = `E — M4 metrosuna bin · ${st.name}`;
       }
     }
     el.textContent = text;
     el.classList.toggle('hidden', !text);
+  }
+
+  // --------------------------------------------------------------- metro
+  /** The M4 entrance the player is standing at, if any. */
+  _nearestStation(reach = 7) {
+    const p = this.onFoot.position;
+    let best = null;
+    let bd = reach;
+    for (const st of this.landmarks.stations) {
+      const d = Math.hypot(st.x - p.x, st.z - p.z);
+      if (d < bd) { bd = d; best = st; }
+    }
+    return best;
+  }
+
+  _bindMetro() {
+    this._metroEl = document.getElementById('metro');
+    document.getElementById('metro-close').addEventListener('click', () => this._closeMetro());
+  }
+
+  /** The line as a list: tap a station and you come up its stairs. */
+  _openMetro(from) {
+    const list = document.getElementById('metro-list');
+    list.innerHTML = '';
+    for (const st of this.landmarks.stations) {
+      const b = document.createElement('button');
+      b.className = 'metro-stop' + (st === from ? ' here' : '');
+      b.textContent = st === from ? `${st.name} · buradasın` : st.name;
+      b.disabled = st === from;
+      b.addEventListener('click', () => { this._closeMetro(); this._rideMetro(st); });
+      list.appendChild(b);
+    }
+    this.input.releaseAll();
+    this._metroEl.classList.remove('hidden');
+  }
+
+  _closeMetro() {
+    this._metroEl.classList.add('hidden');
+    this.input.clearActions();
+  }
+
+  async _rideMetro(st) {
+    const x = st.x + Math.sin(st.yaw) * 6.5;
+    const z = st.z + Math.cos(st.yaw) * 6.5;
+    await this._behindCurtain(x, z, `M4 · ${st.name}`, () => {
+      this.onFoot.placeAt(x, z, st.yaw);
+      this.rig.snapToActor(this.onFoot);
+    });
+    this.hud.showToast(`${st.name} istasyonu · R ile aracını çağır`, 3);
+  }
+
+  /**
+   * Moves the player across town. The screen fades, the streets there are
+   * built while nobody is looking, and the screen comes back.
+   * @param {function} place puts whoever is travelling at the far end; run
+   *   again once the walls there exist, so nobody arrives inside one
+   */
+  async _behindCurtain(x, z, label, place) {
+    if (this.city.ready(x, z)) { place(); return; }
+    this._travelling = true;
+    this.input.releaseAll();
+    this.audio?.horn(false);
+    const curtain = document.getElementById('curtain');
+    document.getElementById('curtain-text').textContent = label || '';
+    curtain.classList.add('on');
+    await new Promise((r) => setTimeout(r, 260));
+    place();
+    await this.city.preload(x, z, () => new Promise((r) => requestAnimationFrame(r)));
+    place();
+    this.effects?.clearSkids();
+    this._travelling = false;
+    this.input.clearActions();
+    requestAnimationFrame(() => curtain.classList.remove('on'));
   }
 
   /** Recomputes the suggested route from wherever the player is now. */
@@ -825,8 +780,8 @@ class Game {
     const list = document.getElementById('coop-list');
 
     document.getElementById('coop-hint').textContent =
-      'Siteye giren herkes otomatik olarak aynı çevrim içi Ankara dünyasına bağlanır.';
-    nameEl.value = localStorage.getItem('ankara-coop-ad') ||
+      'Siteye giren herkes otomatik olarak aynı çevrim içi Keçiören’e bağlanır.';
+    nameEl.value = localStorage.getItem('kecioren-surucu-adi') ||
       `Sürücü ${Math.floor(1000 + Math.random() * 9000)}`;
     input.value = PUBLIC_WORLD_ROOM;
     input.disabled = true;
@@ -870,7 +825,7 @@ class Game {
     // players type the same code and the room sorts out who hosts it.
     document.getElementById('coop-join').addEventListener('click', () => {
       const code = PUBLIC_WORLD_ROOM;
-      localStorage.setItem('ankara-coop-ad', nameEl.value);
+      localStorage.setItem('kecioren-surucu-adi', nameEl.value);
       if (!this.coop.join(code, nameEl.value || 'Oyuncu')) return;
       this.hud.showToast('Ortak dünyaya bağlanılıyor…', 2.6);
     });
@@ -919,7 +874,7 @@ class Game {
     nameEl.addEventListener('change', () => {
       const clean = nameEl.value.trim().slice(0, 16) || 'Oyuncu';
       nameEl.value = clean;
-      localStorage.setItem('ankara-coop-ad', clean);
+      localStorage.setItem('kecioren-surucu-adi', clean);
     });
     refresh();
   }
@@ -928,7 +883,7 @@ class Game {
   _joinPublicWorld() {
     const connect = () => {
       if (this.coop.active || this.coop.tp) return;
-      const name = localStorage.getItem('ankara-coop-ad') ||
+      const name = localStorage.getItem('kecioren-surucu-adi') ||
         document.getElementById('coop-name')?.value || 'Oyuncu';
       this.coop.join(PUBLIC_WORLD_ROOM, name);
     };
@@ -1008,7 +963,7 @@ class Game {
   }
 
   /** Puts the car on the line and starts the count-in. */
-  startRace(prepared, invited = false) {
+  async startRace(prepared, invited = false) {
     if (this.state === 'paused') this.resume();
     if (this.state === 'foot') this._enterCar();
     if (this.state !== 'driving') return;
@@ -1023,9 +978,8 @@ class Game {
     const first = prepared.checkpoints[0];
     const yaw = Math.atan2(first.x - prepared.start.x, first.z - prepared.start.z);
     this._repairCar();
-    this._placeOnRoad(prepared.start.x, prepared.start.z, yaw, this.coop?.gridSlot?.() ?? 0);
-    this.rig.snapTo(this.vehicle);
-    this.effects.clearSkids();
+    await this._travelTo(prepared.start.x, prepared.start.z, yaw, prepared.def.name, this.coop?.gridSlot?.() ?? 0);
+    if (this.state !== 'driving') return;
 
     this.race = new RaceSession(prepared);
     this.raceGates.show();
@@ -1283,7 +1237,7 @@ class Game {
     document.getElementById('touch').classList.add('hidden');
     document.getElementById('pause').classList.add('hidden');
     this.menu?.show();
-    this._placeOnRoad(SHOWCASE.x, SHOWCASE.z, SHOWCASE.yaw);
+    this._toShowroom();
     this._showcaseAngle = this.vehicle.yaw;
     if (initial) this.rig.snapTo(this.vehicle);
     this.audio.horn(false);
@@ -1303,49 +1257,17 @@ class Game {
     this.state = 'driving';
     this.input.clearActions();
 
-    // Every arrival starts somewhere different in the city, on a real road
-    // and away from players who are already there.
-    this._placeAtRandomCityRoad();
+    this._placeOnRoad(FESTIVAL.x, FESTIVAL.z, 0, this.coop?.gridSlot?.() ?? 0);
     this.rig.setMode('chase');
     this.rig.snapTo(this.vehicle);
-    this.hud.showToast(`${this.vehicle.spec.name} · Ankara'ya hoş geldin`, 3.2);
+    this.hud.showToast(`${this.vehicle.spec.name} · Keçiören'e hoş geldin`, 3.2);
   }
 
-  /** Places a new arrival on a random connected city street. */
-  _placeAtRandomCityRoad() {
-    const main = this.network.mainEdges();
-    const candidates = this.network.edges.filter((e, i) => {
-      if (!main[i] || e.length < 45 || e.type === 'highway') return false;
-      const mid = e.path[Math.floor(e.path.length / 2)];
-      return Math.abs(mid.x) < 3300 && Math.abs(mid.z) < 3300;
-    });
-
-    for (let tries = 0; tries < 36 && candidates.length; tries++) {
-      const edge = candidates[Math.floor(Math.random() * candidates.length)];
-      const forward = Math.random() >= 0.5;
-      const s = 8 + Math.random() * Math.max(1, edge.length - 16);
-      const at = this.network.pointAlong(edge, s, forward);
-      const rx = -at.dz;
-      const rz = at.dx;
-      const lane = Math.min(edge.width * 0.25, edge.width * 0.5 - 1.6);
-      const x = at.x + rx * lane;
-      const z = at.z + rz * lane;
-      const yaw = Math.atan2(at.dx, at.dz);
-
-      if (this.colliders.overlaps(x, z, this.vehicle.spec.width * 0.55,
-        this.vehicle.spec.length * 0.42, yaw, 0.25)) continue;
-      let busy = false;
-      for (const p of this.coop?.peers?.values?.() ?? []) {
-        if (p.mapX !== null && Math.hypot(p.mapX - x, p.mapZ - z) < 24) { busy = true; break; }
-      }
-      if (busy) continue;
-
-      this.vehicle.reset(x, z, yaw);
-      this.terrain?.preload(x, z);
-      return;
-    }
-
-    this._placeOnRoad(SHOWCASE.x, SHOWCASE.z, SHOWCASE.yaw);
+  /** Stands the car on the festival ground for the garage screen. */
+  _toShowroom() {
+    const f = FESTIVAL;
+    this.vehicle.reset(f.x, f.z, 0.5);
+    if (this.city && !this.city.ready(f.x, f.z)) this.city.preload(f.x, f.z);
   }
 
   pause() {
@@ -1367,7 +1289,6 @@ class Game {
     this.input.clearActions();
   }
 
-  /** Drops the car in the right-hand lane of whichever road is closest. */
   /**
    * Something another player in the room broke. It is found by where it
    * stands and broken here with the same blow, so the hole comes out the
@@ -1382,38 +1303,54 @@ class Game {
     else this.breakables.smash(item, blow);
   }
 
-  _placeOnRoad(x, z, fallbackYaw, slot = 0) {
-    let near = this.network.nearestRoad(x, z);
-    // The cheap lookup can land on a stub that goes nowhere — the Ostim
-    // industrial roads are their own island — so anything off the connected
-    // network is thrown back and asked again the expensive way.
-    if (!near || !this.network.isMainEdge(near.edge)) {
-      const at = this.network.snapToDrivable(x, z);
-      if (at) near = { edge: at.edge, s: at.s };
+  /**
+   * A place in the right-hand lane of the street closest to a point.
+   * @param {number} heading which way the car would like to face
+   * @param {number} [slot] how many lengths further back down the queue
+   */
+  _laneSpot(x, z, heading = 0, slot = 0) {
+    const main = this.network;
+    let near = main.nearestRoad(x, z);
+    // a stub inside a barracks is no place to be put down
+    if (!near || !main.isMainEdge(near.edge) || near.dist > near.halfWidth + 3) {
+      near = main.snapToDrivable(x, z) || near;
     }
-    if (!near) {
-      this.vehicle.reset(x + slot * 3.4, z, fallbackYaw);
-      return;
+    if (!near) return { x, z, y: this.ground.heightAt(x, z), yaw: heading };
+    const e = main.edges[near.edge];
+    const probe = main.pointAlong(e, near.s, true);
+    // keep whichever direction of travel is closest to the one asked for
+    const forward = e.oneway || Math.sin(heading) * probe.dx + Math.cos(heading) * probe.dz >= 0;
+    const lane = e.oneway && e.width < 6 ? 0 : Math.max(0, Math.min(e.width * 0.22, e.width * 0.5 - 1.6));
+    const hw = this.vehicle.spec.width * 0.55;
+    const hl = this.vehicle.spec.length * 0.5;
+    let pick = null;
+    for (const off of [0, 7, -7, 14, -14, 22, -22]) {
+      const s = clamp(near.s + (off - slot * 6.5) * (forward ? 1 : -1), 4, Math.max(4, e.length - 4));
+      const p = main.pointAlong(e, s, forward);
+      const at = {
+        x: p.x - p.dz * lane, z: p.z + p.dx * lane, y: p.y, yaw: Math.atan2(p.dx, p.dz)
+      };
+      pick ??= at;
+      if (this.colliders.overlaps(at.x, at.z, hw, hl, at.yaw, 0.2)) continue;
+      return at;
     }
-    const edge = this.network.edges[near.edge];
-    // a grid start: each extra car a length further back down the same lane,
-    // which is the only offset that cannot put somebody on the pavement
-    const s = clamp(near.s - slot * 6.5, 6, Math.max(6, edge.length - 6));
-    const probe = this.network.pointAlong(edge, s, true);
+    return pick;
+  }
 
-    // keep whichever direction of travel is closest to the requested heading
-    let dx = probe.dx;
-    let dz = probe.dz;
-    if (Math.sin(fallbackYaw) * dx + Math.cos(fallbackYaw) * dz < 0) {
-      dx = -dx;
-      dz = -dz;
-    }
-    const rx = -dz;              // right of travel
-    const rz = dx;
-    const lane = Math.min(edge.width * 0.25, edge.width * 0.5 - 1.6);
-    this.vehicle.reset(probe.x + rx * lane, probe.z + rz * lane, Math.atan2(dx, dz));
-    // dropping in somewhere new must not land the car on unbuilt terrain
-    this.terrain?.preload(this.vehicle.position.x, this.vehicle.position.z);
+  /** Drops the car in the right-hand lane of whichever street is closest. */
+  _placeOnRoad(x, z, heading, slot = 0) {
+    const at = this._laneSpot(x, z, heading, slot);
+    this.vehicle.reset(at.x, at.z, at.yaw, at.y + 0.4);
+  }
+
+  /** The same, wherever in town that is. */
+  async _travelTo(x, z, heading, label, slot = 0) {
+    const at = this._laneSpot(x, z, heading, slot);
+    await this._behindCurtain(at.x, at.z, label, () => {
+      this._placeOnRoad(x, z, heading, slot);
+      this.rig.snapTo(this.vehicle);
+    });
+    this.effects.clearSkids();
   }
 
   /**
@@ -1531,19 +1468,22 @@ class Game {
     if (this.playerCar) this.playerCar.group.visible = true;
   }
 
+  /** The street under the player, or the last one they were on. */
+  _streetName() {
+    const p = this.state === 'foot' ? this.onFoot.position : this.vehicle.position;
+    const r = this.network.nearestRoad(p.x, p.z, p.y);
+    if (r && r.dist < r.halfWidth + 14) this._street = this.network.edges[r.edge].name || '';
+    return this._street || '';
+  }
+
+  /** Where we are, the way a local would say it. */
   _districtName() {
-    let best = ZONES[0];
-    let bestD = Infinity;
-    for (const z of ZONES) {
-      const d = (z.x - this.vehicle.position.x) ** 2 + (z.z - this.vehicle.position.z) ** 2;
-      if (d < bestD) { bestD = d; best = z; }
-    }
-    // a landmark right next to you wins
+    const p = this.state === 'foot' ? this.onFoot.position : this.vehicle.position;
     for (const l of LANDMARKS) {
-      const d = Math.hypot(l.x - this.vehicle.position.x, l.z - this.vehicle.position.z);
-      if (d < l.radius + 30) return l.name;
+      if (Math.hypot(l.x - p.x, l.z - p.z) < l.radius * 0.6) return l.name;
     }
-    return best.name;
+    const q = quarterAt(p.x, p.z);
+    return q ? `${q.name} Mah.` : 'Ankara';
   }
 
   // ------------------------------------------------------------------ input
@@ -1598,7 +1538,8 @@ class Game {
 
     if (this.state === 'foot') {
       if (input.consume('respawn')) {
-        this._placeOnRoad(this.vehicle.position.x, this.vehicle.position.z, this.vehicle.yaw);
+        // the car comes to you
+        this._placeOnRoad(this.onFoot.position.x, this.onFoot.position.z, this.onFoot.yaw);
         this._enterCar();
       }
       return;
@@ -1620,11 +1561,9 @@ class Game {
     if (input.consume('teleport')) {
       this.abortRace();
       const p = SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
-      this._placeOnRoad(p.x, p.z, p.yaw);
-      this.rig.snapTo(this.vehicle);
-      this.effects.clearSkids();
-      this.hud.showToast(`${p.name}'e ışınlandın`, 2.2);
       this.audio.blip(880, 0.12, 0.07);
+      this._travelTo(p.x, p.z, this.vehicle.yaw, p.name)
+        .then(() => this.hud.showToast(p.name, 2.2));
     }
   }
 
@@ -1709,9 +1648,10 @@ class Game {
     const input = this.input.update(dt);
     this._handleActions();
 
-    const driving = this.state === 'driving';
-    const onFoot = this.state === 'foot';
-    const paused = this.state === 'paused' || this.state === 'map';
+    const away = !!this._travelling;      // between two parts of town
+    const driving = this.state === 'driving' && !away;
+    const onFoot = this.state === 'foot' && !away;
+    const paused = this.state === 'paused' || this.state === 'map' || away;
 
     // ---- vehicle -------------------------------------------------------
     if (driving) {
@@ -1736,17 +1676,15 @@ class Game {
       this._updateDamage(dt);
       this._updateRace(dt);
       this.clockTime += dt;
-      this.terrain.update(this.vehicle.position.x, this.vehicle.position.z, this.streamBudget);
     } else if (onFoot) {
       input.cameraYaw = this.rig.orbitYaw ?? this.rig.yaw;
       this.onFoot.update(dt, input);
       this.clockTime += dt;
-      this.terrain.update(this.onFoot.position.x, this.onFoot.position.z, this.streamBudget);
       // the parked car settles on its springs while you are away from it
       this.vehicle.velocity.multiplyScalar(Math.exp(-6 * dt));
       this.vehicle.position.y = damp(
         this.vehicle.position.y,
-        this.ground.heightAt(this.vehicle.position.x, this.vehicle.position.z), 8, dt
+        this.ground.heightAt(this.vehicle.position.x, this.vehicle.position.z, this.vehicle.position.y), 8, dt
       );
     } else if (!paused) {
       // slowly rotate the showcase car in the garage
@@ -1763,7 +1701,7 @@ class Game {
     }
     if ((driving || onFoot) && !paused) this.coop?.resolveLocalCollisions();
     this.vehicle.applyTo(this.playerCar);
-    if (onFoot || this.onFoot?.riding) this.onFoot.applyToModel();
+    if (onFoot) this.onFoot.applyToModel();
 
     // ---- world ---------------------------------------------------------
     if (!paused) {
@@ -1771,8 +1709,9 @@ class Game {
       this.traffic.update(dt, this.vehicle);
       this.teleferik.update(dt);
       const focus = onFoot ? this.onFoot.position : this.vehicle.position;
-      this.metro.update(dt, focus);
-      this.props.pedestrians.update(dt, this.clockTime, focus, driving ? this.vehicle : null);
+      const v = this.vehicle.velocity;
+      this.city.update(focus.x, focus.z, onFoot ? 0 : v.x, onFoot ? 0 : v.z, this.streamBudget, this.clockTime);
+      this.pedestrians.update(dt, this.clockTime, focus, driving ? this.vehicle : null);
       this.effects.update(dt);
       this.rigid.update(dt, focus);
       this.brickRubble.update(dt, focus);
@@ -1791,7 +1730,6 @@ class Game {
         }
       }
       this._updateNight(dt);
-      this._updateSignalLenses(dt);
       this._updateFlags();
     }
 
@@ -1820,15 +1758,6 @@ class Game {
       this.rig.follow(dt, this.onFoot, this.ground);
     } else if (!paused) {
       this.rig.update(dt, this.vehicle, this.ground);
-    }
-
-    // ---- what is worth having in the scene at all ----------------------
-    // After the camera has moved, not before: the tiles are chosen by what
-    // this frame's camera can see, and a frame-old frustum on a fast turn is
-    // exactly where the edge of the world would blink.
-    if (!paused) {
-      const eye = onFoot ? this.onFoot.position : this.vehicle.position;
-      this.tiles.update(eye.x, eye.z, this.camera);
     }
 
     // ---- audio ---------------------------------------------------------
@@ -1920,7 +1849,7 @@ class Game {
       const lx = sx * track;
       const x = v.position.x + cosY * lx + sinY * rear;
       const z = v.position.z - sinY * lx + cosY * rear;
-      const y = this.ground.heightAt(x, z);
+      const y = this.ground.heightAt(x, z, v.position.y);
 
       if (v.onRoad) {
         this.effects.addSkid(
@@ -1950,19 +1879,7 @@ class Game {
     const night = this.skyEnv.lightsOn;
     const on = this.headlightsManual === null ? night > 0.5 : this.headlightsManual;
 
-    // window lights
-    for (const mat of this.buildings.nightMaterials) {
-      mat.emissive.setScalar(night * 0.95);
-      mat.emissiveIntensity = 1.15;
-    }
-    // street lamps and the pools of light they throw
-    this.props.lampMaterial.emissiveIntensity = night * 2.6;
-    this.props.lampPoolMaterial.opacity = night * 0.34;
-    this.props.lampPoolMaterial.visible = night > 0.02;
-    // landmark uplighting
-    if (this.landmarks.glowMesh) {
-      this.landmarks.glowMesh.material.emissiveIntensity = 0.25 + night * 1.1;
-    }
+    this.city.setNight(night);
     // traffic lights and other cars
     this.traffic.setNight(night > 0.4);
 
@@ -1994,34 +1911,6 @@ class Game {
     const tail = braking ? 1 : (on ? 0.55 : 0.22);
     this.playerCar.tailMat.color.setRGB(tail, tail * 0.14, tail * 0.11);
     this.playerCar.signMat.color.setScalar(lerp(0.42, 1, night));
-  }
-
-  _updateSignalLenses(dt) {
-    this._lensTimer -= dt;
-    if (this._lensTimer > 0) return;
-    this._lensTimer = 0.12;
-
-    const list = this.props.signalLenses;
-    if (!list.length) return;
-    const c = new THREE.Color();
-    const OFF = 0.055;
-    const touched = new Set();
-    for (let i = 0; i < list.length; i++) {
-      const s = list[i];
-      const slot = s.slot;
-      if (!slot) continue;
-      const state = s.light.state[s.group];
-      let hex = 0x000000;
-      if (s.lens === 0) hex = state === 'red' ? 0xff2b1a : 0x2a0a08;
-      else if (s.lens === 1) hex = state === 'yellow' ? 0xffc21a : 0x2a2008;
-      else hex = state === 'green' ? 0x2bff6a : 0x082a12;
-      c.setHex(hex);
-      if (state !== 'red' && s.lens === 0) c.multiplyScalar(OFF * 6);
-      slot.mesh.setColorAt(slot.index, c);
-      touched.add(slot.mesh);
-    }
-    // the lenses live in one instanced mesh per tile now
-    for (const m of touched) if (m.instanceColor) m.instanceColor.needsUpdate = true;
   }
 
   _updateFlags() {

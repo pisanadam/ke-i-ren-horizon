@@ -84,8 +84,12 @@ export const TELEFERIK = {
 /** Neighbourhood labels for the maps. */
 export const ZONES = QUARTERS.map((q) => ({ name: q.name, x: q.x, z: q.z, kec: q.kec }));
 
-/** The festival ground, where every session starts: the park below the castle. */
-export const FESTIVAL = at(39.97905, 32.86552, { name: 'Tam Gaz Festivali' });
+/**
+ * The festival ground, where every session starts: the big flat lawn in
+ * Kavacık Subayevleri, a hundred metres across, with the castle on its hill
+ * to the north-west.
+ */
+export const FESTIVAL = { x: 1612, z: 2820, r: 54, name: 'Tam Gaz Festivali' };
 
 /** Where the player can be dropped with the "N" key. Snapped to the road. */
 export const SPAWN_POINTS = [

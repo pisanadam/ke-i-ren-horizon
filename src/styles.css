@@ -1066,3 +1066,13 @@ button.ghost-btn.close { border-color: rgba(255, 138, 61, 0.45); color: #ffcb9a;
 @media (max-width: 900px), (pointer: coarse) {
   #mod-panel .settings-grid { grid-template-columns: 1fr; max-height: 26vh; }
 }
+
+/* ---------------------------------------------------------------- perde */
+#curtain {
+  position: fixed; inset: 0; z-index: 60;
+  display: grid; place-items: center;
+  background: #0d0b12; color: #fff;
+  opacity: 0; pointer-events: none;
+  transition: opacity .24s ease;
+}
+#curtain.on { opacity: 1; pointer-events: auto; }

@@ -8,8 +8,7 @@ const RUN = 10 / 3.6;
 const EYE = 1.62;
 
 /**
- * The player on foot: getting out of the car, walking around, and riding the
- * metro. Movement is deliberately simple — the character walks over the same
+ * The player on foot: getting out of the car and walking around. Movement is deliberately simple — the character walks over the same
  * height field the car drives on, so pavements, kerbs and ramps all work
  * without any extra collision work.
  */
@@ -25,7 +24,6 @@ export class OnFoot {
     this.speed = 0;
     this.phase = 0;
     this.active = false;
-    this.riding = null;          // the train being ridden, if any
     this._vel = new THREE.Vector3();
   }
 
@@ -39,7 +37,7 @@ export class OnFoot {
       const x = vehicle.position.x + right.x * off;
       const z = vehicle.position.z + right.z * off;
       if (this.world.colliders.overlaps(x, z, 0.32, 0.32, 0, 0.1)) continue;
-      this.position.set(x, this.world.ground.heightAt(x, z), z);
+      this.position.set(x, this.world.ground.heightAt(x, z, vehicle.position.y + 0.5), z);
       placed = true;
       break;
     }
@@ -59,70 +57,14 @@ export class OnFoot {
     return d < 3.6 ? vehicle : null;
   }
 
-  /**
-   * The nearest metro platform within reach.
-   * @returns {{line, stop, x, z, y}|null}
-   */
-  nearestPlatform(metro, reach = 6) {
-    if (!metro) return null;
-    let best = null;
-    for (const line of metro.lines) {
-      for (const stop of line.stops) {
-        const p = line.path.reduce(
-          (a, q) => (Math.abs(q.s - stop.s) < Math.abs(a.s - stop.s) ? q : a), line.path[0]
-        );
-        const d = Math.hypot(p.x - this.position.x, p.z - this.position.z);
-        const up = Math.abs(p.y - this.position.y);
-        if (d < reach && up < 3.2 && (!best || d < best.d)) {
-          best = { line, stop, x: p.x, y: p.y, z: p.z, d };
-        }
-      }
-    }
-    return best;
-  }
-
-  /** A train stopped at this platform, if one is waiting. */
-  trainAt(metro, platform) {
-    if (!platform) return null;
-    for (const t of metro.trains) {
-      if (t.line !== platform.line) continue;
-      if (t.dwell <= 0) continue;
-      if (Math.abs(t.s - platform.stop.s) > 14) continue;
-      return t;
-    }
-    return null;
-  }
-
-  board(train) {
-    this.riding = train;
-    this.group.visible = false;
-  }
-
-  alight(metro) {
-    const t = this.riding;
-    this.riding = null;
-    if (!t) return;
-    // step out onto the platform the train is standing at
-    const p = t.line.path.reduce(
-      (a, q) => (Math.abs(q.s - t.s) < Math.abs(a.s - t.s) ? q : a), t.line.path[0]
-    );
-    this.position.set(p.x, p.y + 0.8, p.z);
-    this.yaw = p.yaw ?? 0;
+  /** Puts the walker somewhere else in town, on their feet. */
+  placeAt(x, z, yaw = 0) {
+    this.position.set(x, this.world.ground.heightAt(x, z), z);
+    this.yaw = yaw;
     this.speed = 0;
-    this.group.visible = true;
   }
 
   update(dt, input) {
-    // ---- riding the metro: follow the train, no controls ---------------
-    if (this.riding) {
-      const t = this.riding;
-      const p = t.line.path.reduce(
-        (a, q) => (Math.abs(q.s - t.s) < Math.abs(a.s - t.s) ? q : a), t.line.path[0]
-      );
-      this.position.set(p.x, p.y + 0.8, p.z);
-      this.phase += dt * 2;
-      return;
-    }
     if (!this.active) return;
 
     // ---- walk ----------------------------------------------------------
@@ -155,7 +97,7 @@ export class OnFoot {
       }
     }
 
-    const gy = this.world.ground.heightAt(this.position.x, this.position.z);
+    const gy = this.world.ground.heightAt(this.position.x, this.position.z, this.position.y + 0.5);
     this.position.y = damp(this.position.y, gy, 16, dt);
 
     // stride rate follows the actual pace, so the feet do not skate
