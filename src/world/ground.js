@@ -1,105 +1,107 @@
 import * as THREE from 'three';
 import { baseHeight } from './heightfield.js';
-import { MAP, LANDMARKS, rampAt } from './mapData.js';
-import { clamp, lerp, smoothstep, fbm } from '../util/math.js';
-import { grassTexture } from '../textures.js';
+import { MAP, rampAt } from './mapData.js';
+import { GREENS, STREAMS, COVER, coverAt, BLD, HALF } from './cityData.js';
+import { clamp, smoothstep, makeRng } from '../util/math.js';
+import { groundDetailTexture } from '../textures.js';
 import { QUALITY } from '../quality.js';
 
-const CORRIDOR = 20;   // metres over which terrain blends into a carriageway
-const SINK = 0.30;     // terrain sits just under the tarmac so it never pokes through
-const KERB = 0.16;     // kerb height, matching the pavement meshes in roads.js
-
-/** Areas that should read as parkland rather than dry Ankara hillside. */
-const GREENS = LANDMARKS
-  .filter((l) => l.green)
-  .map((l) => ({ x: l.x, z: l.z, r: l.radius * 1.15 }));
-
-const TONE = {
-  dry: new THREE.Color(0x7d7f4c),
-  dryLight: new THREE.Color(0x99945c),
-  park: new THREE.Color(0x5f8f47),
-  rock: new THREE.Color(0x8a8172)
-};
-
-/** How far round a building the ground eases back into the hillside. */
-const PAD_BLEND = 5;
-const PAD_CELL = 40;
-/** The most chunks out from the car the detail ring ever reaches, either way. */
+const CORRIDOR = 13;   // metres over which the hillside eases into a street
+const KERB = 0.14;     // kerb height, matching the pavement meshes in roads.js
+/** Squares of coarse ground the backdrop can be cut away under. */
 const MASK_R = 5;
 const MASK_N = MASK_R * 2 + 1;
 
-export class Ground {
-  constructor(network) {
-    this.net = network;
-    this.mesh = null;
-    /** Level building plots, filed by a coarse grid. */
-    this._pads = new Map();
-  }
+/** Ground cover, as painted: Ankara is dry grass and pavers, not lawn. */
+const PAINT = {
+  steppe: ['#8d8558', '#978f61', '#857f52', '#a09768'],
+  yard: ['#8e897e', '#9a9487', '#84807a', '#a29a8b', '#8b8069', '#938d82', '#7c7a6a'],
+  garden: '#6d7a48',
+  green: {
+    park: '#5f8a42', cim: '#6e8f49', orman: '#53703a', mezarlik: '#617f4d',
+    saha: '#3f7f49', su: '#2f5b68', cali: '#7a8450', askeri: '#848356'
+  },
+  walk: '#99958b',
+  tar: '#47494d',
+  tarBig: '#505256'
+};
 
-  /**
-   * Levels the ground under a building.
-   *
-   * A block is placed at the height of the hillside under its middle, and the
-   * hillside carries on sloping underneath it: on the uphill side the grass
-   * came up through the ground floor and over the shop windows (measured: a
-   * quarter of all building corners buried, the worst by nearly four
-   * metres), and driving into a breached block meant driving up a grassy
-   * bank inside it. A plot is cut level to the building's floor and eased back
-   * into the slope over a few metres round it, the way a real one is.
-   */
-  addPad(x, z, hw, hd, rot, y) {
-    const pad = { x, z, hw, hd, cos: Math.cos(rot), sin: Math.sin(rot), y };
-    const r = Math.hypot(hw, hd) + PAD_BLEND;
-    for (let ix = Math.floor((x - r) / PAD_CELL); ix <= Math.floor((x + r) / PAD_CELL); ix++) {
-      for (let iz = Math.floor((z - r) / PAD_CELL); iz <= Math.floor((z + r) / PAD_CELL); iz++) {
-        const k = ix * 100003 + iz;
-        let arr = this._pads.get(k);
-        if (!arr) this._pads.set(k, (arr = []));
-        arr.push(pad);
+/** Buildings by hundred-metre square, for painting the ground round them. */
+const PLOT = 100;
+const plots = new Map();
+for (let i = 0; i < BLD.n; i++) {
+  const k = Math.floor(BLD.x[i] / PLOT) * 8192 + Math.floor(BLD.z[i] / PLOT);
+  let a = plots.get(k);
+  if (!a) plots.set(k, (a = []));
+  a.push(i);
+}
+/** Indices of the buildings whose centre is in or just outside a box. */
+export function buildingsIn(x0, z0, x1, z1, fn) {
+  for (let a = Math.floor(x0 / PLOT); a <= Math.floor(x1 / PLOT); a++) {
+    for (let b = Math.floor(z0 / PLOT); b <= Math.floor(z1 / PLOT); b++) {
+      const list = plots.get(a * 8192 + b);
+      if (!list) continue;
+      for (const i of list) {
+        if (BLD.x[i] >= x0 && BLD.x[i] < x1 && BLD.z[i] >= z0 && BLD.z[i] < z1) fn(i);
       }
     }
   }
+}
 
-  /**
-   * How much a building plot claims this point, 0..1, and its level (left in
-   * `_padY`). Applied after the blend into the road, not before: next to a
-   * road that climbs past a block, that blend is what was dragging the
-   * ground up through the shop floor.
-   */
-  _padWeight(x, z) {
-    const arr = this._pads.get(Math.floor(x / PAD_CELL) * 100003 + Math.floor(z / PAD_CELL));
-    if (!arr) return 0;
-    let best = 0;
-    for (const p of arr) {
-      const dx = x - p.x;
-      const dz = z - p.z;
-      // building frame, as in colliders.js
-      const ex = Math.max(0, Math.abs(dx * p.cos - dz * p.sin) - p.hw);
-      const ez = Math.max(0, Math.abs(dx * p.sin + dz * p.cos) - p.hd);
-      const d = Math.hypot(ex, ez);
-      if (d >= PAD_BLEND) continue;
-      const w = 1 - smoothstep(0, PAD_BLEND, d);
-      if (w > best) { best = w; this._padY = p.y - 0.04; }
-    }
-    return best;
+const greenBox = GREENS.map((g) => {
+  let x0 = Infinity; let x1 = -Infinity; let z0 = Infinity; let z1 = -Infinity;
+  for (let i = 0; i < g.ring.length; i += 2) {
+    x0 = Math.min(x0, g.ring[i]); x1 = Math.max(x1, g.ring[i]);
+    z0 = Math.min(z0, g.ring[i + 1]); z1 = Math.max(z1, g.ring[i + 1]);
+  }
+  return [x0, z0, x1, z1];
+});
+
+/**
+ * The surface of the world: how high it is, and what it looks like.
+ *
+ * Heights are one function, `heightAt`, used by wheels, feet and meshes
+ * alike: the tarmac on a street, a kerb's height more on its pavement, and
+ * past that the hillside, drawn towards the streets round it.
+ *
+ * Looks are painted. Every square of ground carries a picture of itself —
+ * parks, pitches, back yards, and far off the streets too — so a pitch ends
+ * where it really ends rather than at the nearest triangle, and the picture
+ * has holes where the real tarmac and pavements are laid, which is why grass
+ * can never come up through a road.
+ */
+export class Ground {
+  constructor(network) {
+    this.net = network;
+    this._sum = { w: 0, y: 0, infl: 0 };
+    const s = this._sum;
+    const S = network.seg;
+    this._gather = (i, d, t) => {
+      if (S.deck[i]) return;
+      const outer = S.walk[i] || S.hw[i] + 1;
+      const e = d - outer;
+      if (e > CORRIDOR) return;
+      const y = S.ay[i] + ((S.by[i] - S.ay[i]) * t) / S.len[i] + (S.walk[i] ? KERB : 0);
+      const q = e < 0 ? 0 : e;
+      const w = 1 / ((q + 0.4) * (q + 0.4) * (q + 0.4));
+      s.w += w;
+      s.y += w * y;
+      const f = 1 - q / CORRIDOR;
+      if (f > s.infl) s.infl = f;
+    };
   }
 
-  /** Cuts any building plot into a height, keeping off the road and pavement. */
-  _withPad(x, z, h, r) {
-    let w = this._padWeight(x, z);
-    if (w <= 0) return h;
-    if (r) {
-      const outer = r.walkOuter || r.halfWidth;
-      w *= smoothstep(outer, outer + 1.5, r.dist);
-    }
-    return lerp(h, this._padY, w);
+  /** The hillside between the streets, off any tarmac. */
+  landHeight(x, z) {
+    const s = this._sum;
+    s.w = 0; s.y = 0; s.infl = 0;
+    this.net.eachNear(x, z, CORRIDOR + 5.5, this._gather);
+    const base = baseHeight(x, z);
+    if (!s.w) return base;
+    const f = s.infl * s.infl * (3 - 2 * s.infl);
+    return base + (s.y / s.w - base) * f;
   }
 
-  /**
-   * Height a wheel rests at. Inside the carriageway that is the tarmac; the
-   * pavement sits a kerb-height above it (so mounting the kerb is a real
-   * bump), and beyond that it blends back into the hillside.
-   */
   /** Extra height from a jump ramp, if the point is on one. */
   rampRise(x, z) {
     const hit = rampAt(x, z);
@@ -110,197 +112,351 @@ export class Ground {
     return hit.ramp.rise * up * Math.max(0, side);
   }
 
-  heightAt(x, z) {
-    const rise = this.rampRise(x, z);
-    if (rise > 0) return this._surface(x, z) + rise;
-    return this._surface(x, z);
-  }
-
-  _surface(x, z) {
-    const r = this.net.nearestRoad(x, z);
-    return this._withPad(x, z, this._roadSurface(x, z, r), r);
-  }
-
-  _roadSurface(x, z, r) {
-    const base = baseHeight(x, z);
-    if (!r) return base;
-    if (r.dist <= r.halfWidth) return r.y;
-
-    if (r.walkOuter && r.dist <= r.walkOuter) {
-      // ramp up over the 0.4 m kerb stone, then flat pavement
-      return r.y + KERB * smoothstep(r.halfWidth, r.halfWidth + 0.4, r.dist);
-    }
-
-    const from = r.walkOuter ? r.walkOuter : r.halfWidth;
-    const top = r.y + (r.walkOuter ? KERB : 0);
-    const infl = smoothstep(from + CORRIDOR, from, r.dist);
-    return lerp(base, top, infl);
-  }
-
   /**
-   * Same field, but pulled down so the terrain mesh always stays underneath
-   * the tarmac and pavement slabs instead of poking through them.
+   * Height a wheel rests at.
+   * @param {number} [y] how high the asker is now. Needed wherever a flyover
+   *   crosses another road, to say which of the two is underfoot.
    */
-  terrainHeight(x, z) {
-    const r = this.net.nearestRoad(x, z);
-    const base = baseHeight(x, z);
-    if (!r) return this._withPad(x, z, base, null);
-    const outer = r.walkOuter || r.halfWidth;
-    const infl = smoothstep(outer + CORRIDOR, r.halfWidth * 0.6, r.dist);
-    return this._withPad(x, z, lerp(base, r.y - SINK, infl), r);
+  heightAt(x, z, y) {
+    const net = this.net;
+    const rise = this.rampRise(x, z);
+    if (net._find(x, z, y, y === undefined)) {
+      const { i, t, d } = net._hit;
+      const S = net.seg;
+      const hw = S.hw[i];
+      const outer = S.walk[i];
+      if (d <= hw || (outer && d <= outer) || S.deck[i]) {
+        const ry = S.ay[i] + ((S.by[i] - S.ay[i]) * t) / S.len[i];
+        if (d <= hw) return ry + rise;
+        // up over the kerb stone, then flat pavement
+        if (outer || S.deck[i]) return ry + KERB * smoothstep(hw, hw + 0.3, d) + rise;
+      }
+    }
+    return this.landHeight(x, z) + rise;
   }
 
   /** @param {THREE.Vector3} [out] filled in and returned, to spare an allocation per call */
-  normalAt(x, z, eps = 1.6, out = new THREE.Vector3()) {
-    const hL = this.heightAt(x - eps, z);
-    const hR = this.heightAt(x + eps, z);
-    const hD = this.heightAt(x, z - eps);
-    const hU = this.heightAt(x, z + eps);
+  normalAt(x, z, eps = 1.6, out = new THREE.Vector3(), y = undefined) {
+    const hL = this.heightAt(x - eps, z, y);
+    const hR = this.heightAt(x + eps, z, y);
+    const hD = this.heightAt(x, z - eps, y);
+    const hU = this.heightAt(x, z + eps, y);
     return out.set(hL - hR, 2 * eps, hD - hU).normalize();
   }
 
-  /** Slope in radians, handy for keeping buildings off cliffs. */
+  /** Slope in radians. */
   slopeAt(x, z, eps = 6) {
     const n = this.normalAt(x, z, eps);
     return Math.acos(clamp(n.y, -1, 1));
   }
 
+  /** Real parkland, lawn, wood or cemetery. */
   isGreen(x, z) {
-    for (const g of GREENS) {
-      if (Math.hypot(x - g.x, z - g.z) < g.r) return true;
-    }
-    return false;
+    const c = coverAt(x, z);
+    return c >= COVER.park && c <= COVER.mezarlik;
   }
 
-  /** Hillside colour at a point — shared by the patches and the backdrop. */
-  _shade(x, z, out) {
-    const dry = TONE.dry;
-    out.copy(dry).lerp(TONE.dryLight, fbm(x * 0.008, z * 0.008, 3));
-    if (this.isGreen(x, z)) out.lerp(TONE.park, 0.78);
+  // --------------------------------------------------------------- pictures
 
-    // expose bare rock where the hillside gets steep
-    const hx = baseHeight(x + 6, z) - baseHeight(x - 6, z);
-    const hz = baseHeight(x, z + 6) - baseHeight(x, z - 6);
-    const slope = Math.hypot(hx, hz) / 12;
-    out.lerp(TONE.rock, clamp((slope - 0.30) * 1.7, 0, 0.7));
-    return out;
-  }
-
-  /** The one material every terrain mesh shares. */
-  material() {
-    if (!this._mat) {
-      const tex = grassTexture();
-      tex.repeat.set(MAP.groundSize / 14, MAP.groundSize / 14);
-      this._mat = new THREE.MeshStandardMaterial({
-        map: tex, vertexColors: true, roughness: 0.98, metalness: 0
-      });
+  /** Large-scale mottling, so a hillside is not one flat colour. */
+  _mottle() {
+    if (this._mot) return this._mot;
+    const S = 256;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    const rng = makeRng(778);
+    g.fillStyle = PAINT.steppe[0];
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 260; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const r = 6 + rng() * 34;
+      g.globalAlpha = 0.10 + rng() * 0.18;
+      g.fillStyle = PAINT.steppe[1 + Math.floor(rng() * 3)];
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          g.beginPath();
+          g.ellipse(x + ox, y + oy, r, r * (0.4 + rng() * 0.6), rng() * 3, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
     }
-    return this._mat;
+    return (this._mot = c);
   }
 
   /**
-   * One square of detailed terrain, road-conforming.
-   *
-   * Patch vertices land on a global lattice, so neighbouring patches share
-   * their edge positions exactly. Normals are taken analytically from the
-   * height field rather than from the patch's own triangles — a patch cannot
-   * see over its own border, and per-patch normals leave a lit seam along
-   * every join.
+   * Paints a square of the map, north up, onto a canvas.
+   * @param {boolean} holes cut the streets out instead of painting them
    */
-  buildPatch(x0, z0, size, step) {
-    const segs = Math.max(1, Math.round(size / step));
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
-    geo.rotateX(-Math.PI / 2);
-    geo.translate(x0 + size / 2, 0, z0 + size / 2);
+  paint(g, x0, z0, size, px, holes) {
+    const k = px / size;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    // the mottling repeats every 640 m, lined up from square to square
+    const M = 640 * k;
+    const mot = this._mottle();
+    const ox = -(((x0 % 640) + 640) % 640) * k;
+    const oz = -(((z0 % 640) + 640) % 640) * k;
+    for (let a = ox; a < px; a += M) for (let b = oz; b < px; b += M) g.drawImage(mot, a, b, M, M);
 
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const normals = geo.attributes.normal;
-    const tmp = new THREE.Color();
-    const eps = Math.max(1.5, step * 0.5);
+    g.setTransform(k, 0, 0, k, -x0 * k, -z0 * k);
+    const x1 = x0 + size;
+    const z1 = z0 + size;
 
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      pos.setY(i, this.terrainHeight(x, z));
+    // back yards: whatever is round a building is mostly paved or trodden
+    const pad = 16;
+    const detail = k > 0.5;
+    buildingsIn(x0 - pad - 40, z0 - pad - 40, x1 + pad + 40, z1 + pad + 40, (i) => {
+      const h = (i * 2654435761) >>> 0;
+      const kind = BLD.kind[i];
+      const m = kind === 1 ? 3.5 : 5 + (h & 3);
+      g.fillStyle = kind === 1 && h & 8 ? PAINT.garden : PAINT.yard[(h >> 5) % PAINT.yard.length];
+      const c = Math.cos(BLD.rot[i]);
+      const s = Math.sin(BLD.rot[i]);
+      g.save();
+      g.transform(c, -s, s, c, BLD.x[i], BLD.z[i]);
+      const w = BLD.hw[i] + m;
+      const d = BLD.hd[i] + m;
+      g.fillRect(-w, -d, w * 2, d * 2);
+      if (detail && (h >> 9) & 1) {
+        // a strip of planting along one side
+        g.fillStyle = PAINT.garden;
+        const q = (h >> 11) & 3;
+        if (q === 0) g.fillRect(-w, -d, w * 2, 2.4);
+        else if (q === 1) g.fillRect(-w, d - 2.4, w * 2, 2.4);
+        else if (q === 2) g.fillRect(-w, -d, 2.4, d * 2);
+        else g.fillRect(w - 2.4, -d, 2.4, d * 2);
+      }
+      g.restore();
+    });
 
-      const hL = this.terrainHeight(x - eps, z);
-      const hR = this.terrainHeight(x + eps, z);
-      const hD = this.terrainHeight(x, z - eps);
-      const hU = this.terrainHeight(x, z + eps);
-      const nx = hL - hR;
-      const nz = hD - hU;
-      const ny = 2 * eps;
-      const len = Math.hypot(nx, ny, nz) || 1;
-      normals.setXYZ(i, nx / len, ny / len, nz / len);
-
-      this._shade(x, z, tmp);
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
+    for (let n = 0; n < GREENS.length; n++) {
+      const b = greenBox[n];
+      if (b[2] < x0 || b[0] > x1 || b[3] < z0 || b[1] > z1) continue;
+      const { kind, ring } = GREENS[n];
+      g.fillStyle = PAINT.green[kind];
+      g.beginPath();
+      for (let i = 0; i < ring.length; i += 2) {
+        if (i) g.lineTo(ring[i], ring[i + 1]); else g.moveTo(ring[i], ring[i + 1]);
+      }
+      g.closePath();
+      g.fill();
+      if (kind === 'saha' && detail) {
+        g.strokeStyle = 'rgba(240,240,232,0.8)';
+        g.lineWidth = 0.6;
+        g.stroke();
+      }
+    }
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    g.strokeStyle = '#5a7468';
+    g.lineWidth = 4;
+    for (const s of STREAMS) {
+      g.beginPath();
+      for (let i = 0; i < s.length; i += 2) {
+        if (i) g.lineTo(s[i], s[i + 1]); else g.moveTo(s[i], s[i + 1]);
+      }
+      g.stroke();
     }
 
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const mesh = new THREE.Mesh(geo, this.material());
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    return mesh;
-  }
-
-  /**
-   * The backdrop's material: the shared ground, with a hole wherever a
-   * detailed patch has been laid.
-   *
-   * The backdrop is sixty to a hundred metres a triangle and knows nothing of
-   * roads, and it was always drawn — under the detailed ground, and through
-   * it wherever a road is cut into a hill. Measured, at one road point in six
-   * the backdrop stood above the tarmac, by up to almost three metres: the
-   * walls of grass you drove straight through. Now each square the detailed
-   * ground covers is cut out of it, so under the car there is only the ground
-   * that was shaped around the road.
-   */
-  _backdropMaterial() {
-    if (this._backMat) return this._backMat;
-    const mat = this.material().clone();
-    this._mask = {
-      uMaskOrigin: { value: new THREE.Vector2(1e6, 1e6) },
-      uMaskSize: { value: 620 },
-      uMask: { value: new Float32Array(MASK_N * MASK_N) }
+    const edges = this.net.edgesIn(x0 - 12, z0 - 12, x1 + 12, z1 + 12);
+    const trace = (e) => {
+      const p = e.path;
+      if (holes && e.deck) {
+        // a flyover leaves the ground under it alone; a little bridge that lies
+        // on its banks does not
+        for (let i = 0; i < p.length - 1; i++) {
+          if (e.deck[i] && p[i].y + p[i + 1].y - baseHeight(p[i].x, p[i].z) - baseHeight(p[i + 1].x, p[i + 1].z) > 3) continue;
+          g.moveTo(p[i].x, p[i].z);
+          g.lineTo(p[i + 1].x, p[i + 1].z);
+        }
+        return;
+      }
+      g.moveTo(p[0].x, p[0].z);
+      for (let i = 1; i < p.length; i++) g.lineTo(p[i].x, p[i].z);
     };
+    if (holes) {
+      // straight ends, or a round cap would bite into the ground past a deck
+      g.globalCompositeOperation = 'destination-out';
+      g.strokeStyle = '#000';
+      for (const id of edges) {
+        const e = this.net.edges[id];
+        g.lineCap = e.deck ? 'butt' : 'round';
+        g.lineWidth = (e.width * 0.5 + (e.walk ? e.walk + 0.05 : 0.45)) * 2;
+        g.beginPath();
+        trace(e);
+        g.stroke();
+      }
+      g.globalCompositeOperation = 'source-over';
+      return;
+    }
+    for (const pass of [0, 1]) {
+      for (const id of edges) {
+        const e = this.net.edges[id];
+        if (!pass && !e.walk) continue;
+        g.strokeStyle = pass ? (e.major ? PAINT.tarBig : PAINT.tar) : PAINT.walk;
+        g.lineWidth = Math.max(pass ? e.width : e.width + e.walk * 2 + 0.6, 1.1 / k);
+        g.beginPath();
+        trace(e);
+        g.stroke();
+      }
+    }
+  }
+
+  /** The material of one square: its own picture, everyone's fine grain. */
+  material(cover, holes) {
+    const mat = new THREE.MeshStandardMaterial({
+      map: cover, roughness: 0.97, metalness: 0, alphaTest: holes ? 0.5 : 0
+    });
+    const detail = (this._detail ||= { value: groundDetailTexture() });
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, this._mask);
+      sh.uniforms.uDetail = detail;
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec2 vGroundXZ;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGroundXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGround;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = (modelMatrix * vec4(transformed, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', `#include <common>
-varying vec2 vGroundXZ;
-uniform vec2 uMaskOrigin;
-uniform float uMaskSize;
-uniform float uMask[${MASK_N * MASK_N}];`)
-        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-{
-  vec2 cell = floor(vGroundXZ / uMaskSize) - uMaskOrigin;
-  if (cell.x >= 0.0 && cell.y >= 0.0 && cell.x < ${MASK_N}.0 && cell.y < ${MASK_N}.0) {
-    if (uMask[int(cell.y) * ${MASK_N} + int(cell.x)] > 0.5) discard;
-  }
-}`);
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGround;\nuniform sampler2D uDetail;')
+        .replace('#include <map_fragment>', `
+vec4 cover = texture2D(map, vMapUv);
+${holes ? 'cover.rgb /= max(cover.a, 0.05);' : ''}
+diffuseColor.a = cover.a;
+float gd = distance(vGround, cameraPosition);
+vec3 fine = texture2D(uDetail, vGround.xz * 0.21).rgb;
+vec3 broad = texture2D(uDetail, vGround.zx * 0.013).rgb;
+float nearby = 1.0 - smoothstep(25.0, 130.0, gd);
+float leafy = clamp((cover.g - max(cover.r, cover.b)) * 9.0, 0.0, 1.0);
+vec3 grain = mix(vec3(1.0), 0.45 + fine * 1.1, nearby * (0.55 + 0.45 * leafy));
+diffuseColor.rgb = cover.rgb * grain * (0.78 + broad.g * 0.44);`);
     };
-    mat.customProgramCacheKey = () => 'terrain-backdrop';
-    this._backMat = mat;
+    mat.customProgramCacheKey = () => (holes ? 'ground-cut' : 'ground-whole');
     return mat;
   }
 
+  coverTexture(canvas, holes) {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = QUALITY.tier === 'mobile' ? 2 : 8;
+    tex.premultiplyAlpha = !!holes;
+    return tex;
+  }
+
   /**
-   * Tells the backdrop which squares have detailed ground showing.
+   * One square of ground, built a few rows at a time.
+   *
+   * The lattice is shared between neighbours and normals come from the height
+   * function rather than the triangles, so squares meet without a lit seam;
+   * a skirt hanging off the rim covers the hairline where two resolutions do.
+   */
+  *buildPatch(x0, z0, size, step, px, holes) {
+    const n = Math.max(1, Math.round(size / step));
+    const w = n + 3;
+    const h = new Float32Array(w * w);
+    for (let j = 0; j < w; j++) {
+      const z = z0 + (j - 1) * step;
+      for (let i = 0; i < w; i++) h[j * w + i] = this.landHeight(x0 + (i - 1) * step, z);
+      if (j % 4 === 3) yield;
+    }
+    const N = (n + 1) * (n + 1);
+    const rim = 4 * n;
+    const pos = new Float32Array((N + rim) * 3);
+    const nor = new Int8Array((N + rim) * 3);
+    const uv = new Float32Array((N + rim) * 2);
+    let k = 0;
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= n; i++, k++) {
+        const c = (j + 1) * w + i + 1;
+        // coarse ground sits a hand lower, so it loses to any road it meets
+        pos[k * 3] = x0 + i * step; pos[k * 3 + 1] = h[c] - (holes ? 0.03 : 0.12); pos[k * 3 + 2] = z0 + j * step;
+        const nx = h[c - 1] - h[c + 1];
+        const nz = h[c - w] - h[c + w];
+        const l = 127 / Math.hypot(nx, 2 * step, nz);
+        nor[k * 3] = nx * l; nor[k * 3 + 1] = 2 * step * l; nor[k * 3 + 2] = nz * l;
+        uv[k * 2] = i / n; uv[k * 2 + 1] = j / n;
+      }
+    }
+    // four quadrants, one after another, so a coarse square can stop drawing
+    // just the quarter that a fine one has taken over
+    const idx = new (N + rim > 65535 ? Uint32Array : Uint16Array)(n * n * 6 + rim * 6);
+    let q = 0;
+    const half = n >> 1;
+    const quads = [];
+    for (let a = 0; a < 4; a++) {
+      const from = q;
+      const i0 = a & 1 ? half : 0;
+      const i1 = a & 1 ? n : half;
+      const j0 = a & 2 ? half : 0;
+      const j1 = a & 2 ? n : half;
+      for (let j = j0; j < j1; j++) {
+        for (let i = i0; i < i1; i++) {
+          const v = j * (n + 1) + i;
+          idx[q++] = v; idx[q++] = v + n + 1; idx[q++] = v + 1;
+          idx[q++] = v + 1; idx[q++] = v + n + 1; idx[q++] = v + n + 2;
+        }
+      }
+      quads.push([from, q - from]);
+    }
+    const ring = [];
+    for (let i = 0; i < n; i++) ring.push(i);
+    for (let j = 0; j < n; j++) ring.push(j * (n + 1) + n);
+    for (let i = n; i > 0; i--) ring.push(n * (n + 1) + i);
+    for (let j = n; j > 0; j--) ring.push(j * (n + 1));
+    const drop = holes ? 1.2 : 5;
+    for (let r = 0; r < rim; r++) {
+      const v = ring[r];
+      const o = N + r;
+      pos[o * 3] = pos[v * 3]; pos[o * 3 + 1] = pos[v * 3 + 1] - drop; pos[o * 3 + 2] = pos[v * 3 + 2];
+      nor[o * 3] = nor[v * 3]; nor[o * 3 + 1] = nor[v * 3 + 1]; nor[o * 3 + 2] = nor[v * 3 + 2];
+      uv[o * 2] = uv[v * 2]; uv[o * 2 + 1] = uv[v * 2 + 1];
+      const v2 = ring[(r + 1) % rim];
+      const o2 = N + ((r + 1) % rim);
+      idx[q++] = v; idx[q++] = v2; idx[q++] = o;
+      idx[q++] = v2; idx[q++] = o2; idx[q++] = o;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3, true));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeBoundingSphere();
+    geo.userData = { quads, rim: [n * n * 6, rim * 6] };
+    yield;
+
+    const canvas = (this._spare ||= {})[px]?.pop() || document.createElement('canvas');
+    canvas.width = canvas.height = px;
+    this.paint(canvas.getContext('2d'), x0, z0, size, px, holes);
+    yield;
+
+    const mesh = new THREE.Mesh(geo, this.material(this.coverTexture(canvas, holes), holes));
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.userData.canvas = canvas;
+    return mesh;
+  }
+
+  dropPatch(mesh) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    mat.map.dispose();
+    mat.dispose();
+    const c = mesh.userData.canvas;
+    const pool = ((this._spare ||= {})[c.width] ||= []);
+    if (pool.length < 4) pool.push(c);
+  }
+
+  /**
+   * Tells the backdrop which squares have closer ground showing.
    * @param {number} cx @param {number} cz the car's square
    * @param {number} size square size in metres
-   * @param {Array<[number, number]>} covered squares with a patch visible
+   * @param {Array<[number, number]>} covered squares that are drawn
    */
   maskBackdrop(cx, cz, size, covered) {
-    this._backdropMaterial();
     const m = this._mask;
+    if (!m) return;
     m.uMaskOrigin.value.set(cx - MASK_R, cz - MASK_R);
     m.uMaskSize.value = size;
     const a = m.uMask.value;
@@ -313,41 +469,60 @@ uniform float uMask[${MASK_N * MASK_N}];`)
   }
 
   /**
-   * Coarse hillside covering the whole world, built once. The detailed
-   * patches sit on top of it near the player; further out this is all there
-   * is, which is what fills the horizon with Ankara's hills.
+   * The whole of Keçiören and the hills behind it, built once: what fills the
+   * view past the last square of streamed ground. The street plan is painted
+   * on it, so the far side of the valley still looks like a city.
    */
   buildBackdrop() {
     const size = MAP.groundSize;
-    const step = QUALITY.backdropStep;
-    const segs = Math.round(size / step);
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    const n = Math.round(size / QUALITY.backdropStep);
+    const geo = new THREE.PlaneGeometry(size, size, n, n);
     geo.rotateX(-Math.PI / 2);
-
     const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const tmp = new THREE.Color();
-
+    const uv = geo.attributes.uv;
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      // no road conforming out here — it would cost a query per vertex and
-      // the detailed patches cover everywhere the player can actually drive
-      pos.setY(i, baseHeight(x, z) - 0.6);
-      this._shade(x, z, tmp);
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
+      pos.setY(i, baseHeight(x, z) - 2.2);
+      uv.setXY(i, x / size + 0.5, z / size + 0.5);
     }
-
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
-    this.mesh = new THREE.Mesh(geo, this._backdropMaterial());
-    this.mesh.receiveShadow = true;
+    const px = QUALITY.tier === 'mobile' ? 1024 : 2048;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = px;
+    this.paint(canvas.getContext('2d'), -size / 2, -size / 2, size, px, false);
+    const tex = this.coverTexture(canvas, false);
+    const mat = this.material(tex, false);
+    const inner = mat.onBeforeCompile;
+    this._mask = {
+      uMaskOrigin: { value: new THREE.Vector2(1e6, 1e6) },
+      uMaskSize: { value: 640 },
+      uMask: { value: new Float32Array(MASK_N * MASK_N) }
+    };
+    mat.onBeforeCompile = (sh) => {
+      inner(sh);
+      Object.assign(sh.uniforms, this._mask);
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+uniform vec2 uMaskOrigin;
+uniform float uMaskSize;
+uniform float uMask[${MASK_N * MASK_N}];`)
+        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+{
+  vec2 cell = floor(vGround.xz / uMaskSize) - uMaskOrigin;
+  if (cell.x >= 0.0 && cell.y >= 0.0 && cell.x < ${MASK_N}.0 && cell.y < ${MASK_N}.0) {
+    if (uMask[int(cell.y) * ${MASK_N} + int(cell.x)] > 0.5) discard;
+  }
+}`);
+    };
+    mat.customProgramCacheKey = () => 'ground-backdrop';
+
+    this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.name = 'terrain-backdrop';
     this.mesh.matrixAutoUpdate = false;
-    this.mesh.updateMatrix();
     return this.mesh;
   }
 }
+
+export { KERB, HALF };

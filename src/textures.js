@@ -25,51 +25,132 @@ function memo(key, build) {
   return cache.get(key);
 }
 
-/** Speckled asphalt with faint cracks and patch repairs. */
+/**
+ * Worn grey asphalt: pale chippings showing through the binder, a few hair
+ * cracks and the odd sealed repair. It tiles, and is kept free of anything
+ * large enough to be recognised the second time round.
+ */
 export function asphaltTexture() {
   return memo('asphalt', () => {
-    const S = 512;
+    const S = 1024;
     const c = canvas(S, S);
     const g = c.getContext('2d');
     const rng = makeRng(4711);
-
-    g.fillStyle = '#3a3d42';
+    g.fillStyle = '#5d5f62';
     g.fillRect(0, 0, S, S);
-
+    const wrap = (x, y, r, fn) => {
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          if (x + ox + r < 0 || x + ox - r > S || y + oy + r < 0 || y + oy - r > S) continue;
+          fn(x + ox, y + oy);
+        }
+      }
+    };
+    // where tyres have polished it and where they have not
+    for (let i = 0; i < 70; i++) {
+      const r = 60 + rng() * 190;
+      const v = rng() > 0.5 ? 150 : 40;
+      wrap(rng() * S, rng() * S, r, (x, y) => {
+        const gr = g.createRadialGradient(x, y, 0, x, y, r);
+        gr.addColorStop(0, `rgba(${v},${v},${v + 3},0.09)`);
+        gr.addColorStop(1, `rgba(${v},${v},${v + 3},0)`);
+        g.fillStyle = gr;
+        g.fillRect(x - r, y - r, r * 2, r * 2);
+      });
+    }
+    // chippings
+    for (let i = 0; i < 26000; i++) {
+      const t = rng();
+      const v = t > 0.7 ? 135 + rng() * 60 : 44 + rng() * 34;
+      g.fillStyle = `rgba(${v | 0},${v | 0},${(v * 1.01) | 0},${0.25 + rng() * 0.3})`;
+      const r = 1 + rng() * 2.2;
+      g.fillRect(rng() * S, rng() * S, r, r);
+    }
     const img = g.getImageData(0, 0, S, S);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
-      const n = (rng() - 0.5) * 46;
-      d[i] = Math.max(0, Math.min(255, d[i] + n));
-      d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
-      d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
+      const n = (rng() - 0.5) * 30;
+      d[i] += n; d[i + 1] += n; d[i + 2] += n;
     }
     g.putImageData(img, 0, 0);
-
-    // tar-sealed cracks
-    g.strokeStyle = 'rgba(24,25,28,0.55)';
-    for (let i = 0; i < 22; i++) {
-      g.lineWidth = 1 + rng() * 2.2;
+    // hair cracks that wander, with short branches
+    const crack = (x, y, a, n, w) => {
+      g.lineWidth = w;
       g.beginPath();
-      let x = rng() * S;
-      let y = rng() * S;
       g.moveTo(x, y);
-      for (let s = 0; s < 6; s++) {
-        x += (rng() - 0.5) * 90;
-        y += (rng() - 0.5) * 90;
+      for (let i = 0; i < n; i++) {
+        a += (rng() - 0.5) * 0.9;
+        x += Math.cos(a) * 7;
+        y += Math.sin(a) * 7;
         g.lineTo(x, y);
+        if (n > 14 && rng() < 0.1) {
+          g.stroke();
+          crack(x, y, a + (rng() > 0.5 ? 1 : -1), 4 + rng() * 9 | 0, w * 0.7);
+          g.lineWidth = w;
+          g.beginPath();
+          g.moveTo(x, y);
+        }
       }
       g.stroke();
-    }
+    };
+    g.strokeStyle = 'rgba(38,39,42,0.5)';
+    for (let i = 0; i < 9; i++) crack(150 + rng() * (S - 300), 150 + rng() * (S - 300), rng() * 6.3, 16 + rng() * 18 | 0, 0.8 + rng() * 0.8);
+    return finish(c, { repeat: [1, 1], aniso: 16 });
+  });
+}
 
-    // lighter asphalt patches
-    for (let i = 0; i < 12; i++) {
-      g.fillStyle = `rgba(${72 + rng() * 22 | 0},${74 + rng() * 22 | 0},${80 + rng() * 22 | 0},0.16)`;
-      const w = 40 + rng() * 130;
-      const h = 30 + rng() * 90;
-      g.fillRect(rng() * S, rng() * S, w, h);
+/**
+ * Fine grain for bare ground: gravel, trodden earth and tufts, with no colour
+ * of its own. Centred on mid grey, so the picture of the ground it is laid
+ * over keeps its own brightness.
+ */
+export function groundDetailTexture() {
+  return memo('ground-detail', () => {
+    const S = 512;
+    const c = canvas(S, S);
+    const g = c.getContext('2d');
+    const rng = makeRng(5150);
+    g.fillStyle = '#808080';
+    g.fillRect(0, 0, S, S);
+    const wrap = (x, y, r, fn) => {
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          if (x + ox + r < 0 || x + ox - r > S || y + oy + r < 0 || y + oy - r > S) continue;
+          fn(x + ox, y + oy);
+        }
+      }
+    };
+    for (let i = 0; i < 90; i++) {
+      const r = 18 + rng() * 60;
+      const v = rng() > 0.5 ? 255 : 0;
+      wrap(rng() * S, rng() * S, r, (x, y) => {
+        const gr = g.createRadialGradient(x, y, 0, x, y, r);
+        gr.addColorStop(0, `rgba(${v},${v},${v},0.13)`);
+        gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
+        g.fillStyle = gr;
+        g.fillRect(x - r, y - r, r * 2, r * 2);
+      });
     }
-    return finish(c, { repeat: [1, 1] });
+    for (let i = 0; i < 9000; i++) {
+      const v = rng() > 0.5 ? 40 + rng() * 60 : 150 + rng() * 80;
+      g.fillStyle = `rgba(${v | 0},${v | 0},${v | 0},0.34)`;
+      const r = 0.6 + rng() * 2.4;
+      const sq = 0.4 + rng() * 0.6;
+      const a = rng() * 3;
+      wrap(rng() * S, rng() * S, r, (x, y) => {
+        g.beginPath();
+        g.ellipse(x, y, r, r * sq, a, 0, 7);
+        g.fill();
+      });
+    }
+    const img = g.getImageData(0, 0, S, S);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const n = (rng() - 0.5) * 34;
+      d[i] += n; d[i + 1] += n; d[i + 2] += n;
+    }
+    g.putImageData(img, 0, 0);
+    return finish(c, { srgb: false });
   });
 }
 
