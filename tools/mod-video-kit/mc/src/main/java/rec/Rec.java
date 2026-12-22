@@ -57,6 +57,8 @@ public class Rec implements net.fabricmc.api.ClientModInitializer {
    case "mouse"->{ double[] n=nums(a,1); ms0=new double[]{mx(),my()}; ms=n; msF=sf; msD=(int)Math.max(1,n[2]*TF); if(ms0[0]<0)ms0=n; }
    case "clearui"->{ m.getToastManager().clear(); m.gui.getChat().clearMessages(false); }
    case "click"->{ for(KeyMapping k:m.options.keyMappings)if(k.getName().equals(a[1]))KeyMapping.click(k.getDefaultKey()); }
+   case "chat"->m.setScreen(new net.minecraft.client.gui.screens.ChatScreen(r,false)); case "ccmd"->{ m.setScreen(null); p.connection.sendCommand(r); } case "closeui"->m.setScreen(null);
+   case "scroll"->{ if(m.screen!=null)m.screen.mouseScrolled(mx(),my(),0,Double.parseDouble(a[1])); }
    case "respawn"->{ if(p.isDeadOrDying()){p.respawn();m.setScreen(null);} }
    case "release"->{ for(String k:"use attack w s a d jump sprint shift".split(" "))key(k).setDown(false); lk=null; track=null; }
    case "find"->{ int R=Integer.parseInt(a[1]); var bp=p.blockPosition(); for(int x=-R;x<=R;x++)for(int z=-R;z<=R;z++){ int y=m.level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE,bp.getX()+x,bp.getZ()+z)-1; var st=m.level.getBlockState(new net.minecraft.core.BlockPos(bp.getX()+x,y,bp.getZ()+z)); if(st.toString().contains(a[2]))log("FOUND "+(bp.getX()+x)+" "+y+" "+(bp.getZ()+z)); } }

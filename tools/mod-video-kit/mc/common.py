@@ -39,7 +39,7 @@ INTRO="0 hud 0;0 look 180 0;0 cam 573 93 960 573 100 930 0;2 cam 573 98 982 573 
 ORBIT="0 hud 0;0 look 0 0;0 camrel 1.4 1.7 2.8 0 1.2 0 0;1 camrel -1.4 1.6 2.6 0 1.2 0 60"
 def out(lines,first=True):
     print(f"P sz 12\n0 size {W} {H}")
-    print("P sign 10"); [print("4 cmd "+c) for c in [tp(573.5,71,950.5,180)]]; [print("8 cmd "+c) for c in sign(lines)]
+    print("P sign 60"); [print("2 cmd "+c) for c in [tp(573.5,71,950.5,180),"forceload add 540 925 605 985","advancement grant @s everything"]]; [print("50 cmd "+c) for c in sign(lines)]
     for g in ("show_advancement_messages false","advance_time false","advance_weather false","spawn_mobs false","send_command_feedback false","log_admin_commands false"): print("0 cmd gamerule "+g)
     for n,l,setup,ev,w in S:
         if only and n not in only: continue
