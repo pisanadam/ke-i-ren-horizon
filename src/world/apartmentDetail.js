@@ -222,7 +222,8 @@ export function buildBlock(item) {
   const win = SKINS[d.skin].win;
   if (!win) return null;
   const trim = new THREE.Color(d.tint).lerp(new THREE.Color(0xf4f0e6), 0.45).getHex();
-  const wall = new THREE.Color(d.tint).multiplyScalar(0.9).getHex();
+  const wall = new THREE.Color(d.trim && d.band === 'v' && d.seed & 1 ? d.trim : d.tint).multiplyScalar(0.9).getHex();
+  const ledge = d.trim && d.band === 'h' ? d.trim : trim;
   const rng = makeRng(9001 + (item.index ?? 0) * 17);
 
   let nv = 0;
@@ -345,7 +346,7 @@ export function buildBlock(item) {
       const y = d.baseY + k * FLOOR;
       if (y > d.top - 0.5) break;
       for (const [p, q] of clear(-0.07, span + 0.07, y)) {
-        block(p, q, y - 0.02, y + 0.3, 0, 0.075, trim, 'ftb' + (p > -0.07 ? 'l' : '') + (q < span + 0.07 ? 'r' : ''));
+        block(p, q, y - (ledge === trim ? 0.02 : 0.34), y + 0.3, 0, 0.075, ledge, 'ftb' + (p > -0.07 ? 'l' : '') + (q < span + 0.07 ? 'r' : ''));
       }
     }
     if (!d.house) block(-0.1, span + 0.1, d.top - 0.38, d.top, 0, 0.12, trim, 'fb');

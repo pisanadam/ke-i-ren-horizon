@@ -313,6 +313,7 @@ class Game {
     // that house is part of stops culling its back faces.
     this.breakables.onOpened = (item) => {
       if (item.mesh) item.mesh.material = this.city.buildings.opened;
+      if (item.kind === 'bina') this.city.buildings.photos.pierce(item);
     };
     this.breakables.onBreak = (item, blow) => {
       let hard = Math.min(1, (blow?.speed ?? 8) / 28);

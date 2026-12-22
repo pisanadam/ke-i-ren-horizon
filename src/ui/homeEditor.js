@@ -1,12 +1,15 @@
 import { BLD, KIND } from '../world/cityData.js';
 import { SKIN, SKINS, TINTS, BAY, paintedSkin } from '../world/facades.js';
 import { homeOf, setHomeLook } from '../world/homes.js';
+import { wallPhoto } from './wallPhoto.js';
+import { balconyBays } from '../world/buildings.js';
 
 const FRONTS = [
   ['pvc', 'Düz pencereli'], ['camli', 'Cam balkonlu'], ['bantli', 'Bant pencereli'],
   ['fransiz', 'Fransız balkonlu'], ['modern', 'Yeni yapı'], ['eski', 'Eski yapı']
 ];
 const WALLS = [...TINTS, 0xffffff, 0xf2d16b, 0xe08a4a, 0xb5533c, 0x8fb6c9, 0x7fa68a, 0x8a8f94, 0x5c4a42];
+const PLACES = [['yan', 'İki yanda'], ['sol', 'Solda'], ['orta', 'Ortada'], ['sag', 'Sağda'], ['hepsi', 'Boydan boya']];
 const TILE_TINTS = [0xb5573c, 0x9c4632, 0x7f4c3d, 0xc97a55, 0x6b4a42, 0x55585c];
 const FLAT_TINTS = [0xb9b2a4, 0xe4e2dc, 0x8d8f90, 0x5d6063, 0x8f6d5c, 0x6f8f9c];
 const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
@@ -65,29 +68,46 @@ export function homeEditor(i, buildings, done) {
     row('Kat', button('−', false, () => change({ floors: Math.max(1, b.floors - 1) })), n,
       button('+', false, () => change({ floors: Math.min(40, b.floors + 1) })));
     row('Cephe', ...FRONTS.map(([key, name]) => button(name, SKIN[key] === b.skin, () => change({ skin: key }))));
-    row('Duvar', ...swatches(WALLS, b.tint, (tint) => change({ tint })));
+    row('Duvar', ...swatches(WALLS, b.tint, (tint) => change({ tint, trim: b.trim })));
+    row('2. renk', button('Yok', !b.trim, () => change({ trim: 0 })), ...swatches(WALLS, b.trim, (trim) => change({ trim, band: b.band || 'v' })));
+    if (b.trim) {
+      row('Deseni', button('Dikey şerit', b.band !== 'h', () => change({ trim: b.trim, band: 'v' })),
+        button('Yatay kuşak', b.band === 'h', () => change({ trim: b.trim, band: 'h' })));
+    }
     row('Çatı', button('Kiremit', b.pitched, () => change({ roof: 'kiremit', roofTint: undefined })),
       button('Düz teras', !b.pitched, () => change({ roof: 'duz', roofTint: undefined })),
       ...swatches(b.pitched ? TILE_TINTS : FLAT_TINTS, b.roof, (roofTint) => change({ roof: b.pitched ? 'kiremit' : 'duz', roofTint })));
     row('Altı', button('Dükkân', b.shops, () => change({ shops: true })), button('Daire', !b.shops, () => change({ shops: false })));
     if (b.skin !== SKIN.camli) {
-      row('Balkon', button('Var', b.balcony, () => change({ balcony: true })), button('Yok', !b.balcony, () => change({ balcony: false })));
+      const glazed = !!b.mine?.glazed;
+      row('Balkon', button('Yok', !b.balcony, () => change({ balcony: false })),
+        button('Açık', b.balcony && !glazed, () => change({ balcony: true, glazed: false, where: b.mine?.where || 'yan' })),
+        button('Camlı', b.balcony && glazed, () => change({ balcony: true, glazed: true, where: b.mine?.where || 'yan' })));
+      if (b.balcony) row('Yeri', ...PLACES.map(([key, name]) => button(name, b.mine?.where === key, () => change({ balcony: true, where: key }))));
     }
+    const shots = b.mine?.foto?.length || 0;
+    const add = button(shots ? `Fotoğraflar (${shots})` : 'Cepheye fotoğraf koy', false, () => {
+      el.replaceChildren(wallPhoto(i, buildings, () => { el.replaceChildren(view, form); draw(); }));
+    });
+    row('Birebir', add);
     const last = document.createElement('div');
     last.className = 'map-card-row';
     const ok = button('TAMAM', false, done);
     ok.className = 'primary';
     last.append(ok);
-    if (homeOf(x, z)) last.append(button('Sıfırla', false, () => change(null)));
+    if (homeOf(x, z)) last.append(button('Sıfırla', false, async () => { await buildings.photos.remove(i); change(null); }));
     form.append(last);
     front(view.getContext('2d'), b);
+    if (b.mine?.foto?.includes(b.face)) {
+      buildings.photos.picture(i, b.face).then((img) => { if (img) front(view.getContext('2d'), buildings.spec(i), img); });
+    }
   }
   draw();
   return el;
 }
 
 /** The street front as an architect would draw it: square on, to scale. */
-function front(ctx, b) {
+function front(ctx, b, photo = null) {
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
   ctx.fillStyle = '#a9c9dc';
@@ -113,13 +133,33 @@ function front(ctx, b) {
     y -= h;
     for (let k = 0; k < bays; k++) cell(SKINS[b.shopSkin].key, b.u0 + k, b.shopRow, x0 + k * bw, y, bw, h, b.tint);
   }
+  const v = b.trim && b.band === 'v' && bays > 2;
+  const ends = b.seed & 1;
+  const mid = bays >> 1;
+  const second = (k) => v && (ends ? k === 0 || k === bays - 1 : k >= mid && k < mid + (bays > 5 ? 2 : 1));
+  const out = b.balcony && b.skin !== SKIN.camli ? balconyBays(bays, b.mine?.where) : [];
   for (let r = 0; r < b.body; r++) {
     y -= fl;
-    for (let k = 0; k < bays; k++) cell(SKINS[b.skin].key, b.u0 + k, b.v0 + r, x0 + k * bw, y, bw, fl, b.tint);
-    if (b.balcony && b.skin !== SKIN.camli && r > 0) {
-      ctx.fillStyle = 'rgba(40,38,34,.5)';
-      for (let k = 0; k < bays; k += 2) ctx.fillRect(x0 + k * bw + 2, y + fl * 0.68, bw - 4, fl * 0.32);
+    for (let k = 0; k < bays; k++) {
+      const shut = b.mine?.glazed && out.includes(k) && (r > 0 || b.shops);
+      cell(shut ? 'camli' : SKINS[b.skin].key, shut ? 1 : b.u0 + k, b.v0 + r, x0 + k * bw, y, bw, fl, second(k) ? b.trim : b.tint);
     }
+    if (b.trim && b.band === 'h' && r > 0) { ctx.fillStyle = css(b.trim); ctx.fillRect(x0, y + fl * 0.9, w, fl * 0.2); }
+    if (b.mine?.glazed || (r === 0 && !b.shops)) continue;
+    for (const k of out) {
+      ctx.fillStyle = 'rgba(30,28,26,.35)';
+      ctx.fillRect(x0 + k * bw + 1, y + fl * 0.62, bw - 2, fl * 0.06);
+      ctx.fillStyle = css(b.trim || b.tint);
+      ctx.fillRect(x0 + k * bw + 1, y + fl * 0.68, bw - 2, fl * 0.32);
+      ctx.strokeStyle = 'rgba(30,28,26,.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0 + k * bw + 1, y + fl * 0.68, bw - 2, fl * 0.32);
+    }
+  }
+  if (photo) {
+    const F = b.faces[b.face];
+    const h = (b.top - Math.min(F.gA, F.gB)) * s;
+    ctx.drawImage(photo, x0, y, w, Math.min(h, H - 14 - y));
   }
   ctx.fillStyle = css(b.roof);
   if (b.pitched) {

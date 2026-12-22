@@ -361,6 +361,14 @@ kbd { display: inline-block; min-width: 24px; padding: 2px 7px; margin-right: 4p
 .home-row .ghost-btn { font-size: 14px; min-height: 32px; padding: 4px 12px; }
 .home-row .ghost-btn.on { background: var(--bone); color: var(--ink); }
 .home-row .swatch { width: 28px; height: 28px; padding: 0; }
+.wall-photo { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+#map-card .wall-photo p { margin: 0; color: var(--bone); font-size: 15px; line-height: 1.4; }
+#map-card .wall-photo .wall-safe { font-size: 13px; color: var(--dim); }
+.home-edit .wall-plan { cursor: pointer; }
+.home-edit .wall-corners { touch-action: none; cursor: crosshair; max-height: calc(100vh - 190px); width: auto; max-width: 100%; justify-self: center; }
+.wall-out canvas { position: static; width: auto; max-width: 100%; max-height: 190px; }
+.wall-photo .map-card-row { padding-left: 0; }
+@media (max-width: 620px) { .wall-photo { grid-template-columns: 1fr; } }
 @media (max-width: 620px) { .home-edit { grid-template-columns: 1fr; } .home-edit canvas { max-width: 240px; } }
 .map-card-row { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 4px; }
 .map-credit { position: absolute; right: var(--sr); bottom: 8px; margin: 0; font-size: 12px; color: #b8cbc6; text-shadow: 0 0 4px #101d21, 0 0 4px #101d21; pointer-events: none; }

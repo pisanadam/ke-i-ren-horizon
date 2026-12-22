@@ -68,7 +68,7 @@ export class City {
 
     this.breakables = makeBreakables(this.ground);
     this.buildings = new Buildings(this.network, this.ground, this.colliders, this.breakables, this.streamer);
-    this.scene.add(this.buildings.group);
+    this.scene.add(this.buildings.group, this.buildings.photos.group);
     this.trees = new Trees(this.network, this.ground, this.colliders, this.breakables, this.streamer);
     this.scene.add(this.trees.group);
     this.props = new Props(this.network, this.ground, this.colliders, this.breakables, this.streamer);
@@ -117,6 +117,7 @@ export class City {
     this.streamer.update(x, z, vx, vz, budget);
     this._settle(x, z, time);
     this.props.update();
+    this.buildings.photos.update(x, z);
   }
 
   setNight(v) {

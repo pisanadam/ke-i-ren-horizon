@@ -5,6 +5,8 @@ import { Mesher, linear } from './mesher.js';
 import { TileLayer } from './stream.js';
 import { SKIN, SKINS, TINTS, BAY, FLOOR, SHOP_H, cityMaterial, skinTexture } from './facades.js';
 import { homeOf } from './homes.js';
+import { SEEN } from './facadeData.js';
+import { PhotoWalls } from './photoWalls.js';
 import { QUALITY } from '../quality.js';
 
 /** Far squares hold plain blocks, near ones the same blocks up close. */
@@ -130,6 +132,35 @@ function fillRing(X, Z, convex) {
  * the view distance, and 200 m squares round the car where walls are cut into
  * cells that can be knocked out, balconies hang and roofs have their clutter.
  */
+/** The buildings that were photographed, and the paint they were found in. */
+const seen = new Map();
+for (const s of SEEN) {
+  const i = buildingAt(s[0], s[1], 0.3);
+  if (i < 0) continue;
+  seen.set(i, { tint: s[2], trim: s[3], band: s[4], skin: s[5], balcony: !!s[6], shops: !!s[7] });
+  if (s[8]) BLD.floors[i] = s[8];
+}
+/**
+ * Paint for the ones nobody photographed: two colours off a real building,
+ * never colours that were made up. Schools take after schools. One avenue of
+ * red tiles was photographed from end to end, so its red counts for less.
+ */
+/** What share of the photographed homes have balconies on the street. */
+const BALCONIES = 0.72;
+const isRed = (c) => (c >> 16) > 1.45 * ((c >> 8) & 255);
+const HOUSES = SEEN.filter((s) => !['kamu', 'ofis', 'sanayi', 'sagir'].includes(s[5]) && (!isRed(s[2]) || s[9] % 3 === 0));
+const SCHOOLS = SEEN.filter((s) => s[5] === 'kamu');
+
+/** Which bays of a wall have balconies, as seen from the street. */
+export function balconyBays(bays, where) {
+  const l = bays > 5 ? 1 : 0;
+  if (where === 'sol') return [l];
+  if (where === 'sag') return [bays - 1 - l];
+  if (where === 'orta') return bays > 3 && !(bays & 1) ? [bays / 2 - 1, bays / 2] : [bays >> 1];
+  if (where === 'hepsi') return Array.from({ length: bays }, (_, k) => k);
+  return bays < 3 ? [bays >> 1] : [l, bays - 1 - l];
+}
+
 export class Buildings {
   constructor(network, ground, colliders, breakables, streamer) {
     this.net = network;
@@ -138,6 +169,7 @@ export class Buildings {
     this.breakables = breakables;
     this.masonry = null;
     this.streamer = streamer;
+    this.photos = new PhotoWalls(this);
     this.group = new THREE.Group();
     this.group.name = 'buildings';
     this.group.matrixAutoUpdate = false;
@@ -214,15 +246,17 @@ export class Buildings {
     const wz = (lx, lz) => z - lx * s + lz * c;
     const g = this.ground;
 
+    const photo = seen.get(i);
     const floors = Math.max(1, mine?.floors ?? BLD.floors[i]);
     const face = BLD.face[i];
-    const shops = mine?.shops ?? (!!BLD.shops[i] && (kind === KIND.apartman || kind === KIND.ticari));
+    const shops = mine?.shops ?? photo?.shops ?? (!!BLD.shops[i] && (kind === KIND.apartman || kind === KIND.ticari));
 
     let skin = SKIN.pvc;
     if (kind === KIND.apartman || kind === KIND.ticari) {
       const t = r(1);
       if (floors <= 2) skin = t < 0.45 ? SKIN.eski : SKIN.pvc;
-      else if (floors < 7) skin = t < 0.32 ? SKIN.pvc : t < 0.6 ? SKIN.camli : t < 0.78 ? SKIN.bantli : t < 0.9 ? SKIN.fransiz : SKIN.eski;
+      // in the shares the photographs have them
+      else if (floors < 7) skin = t < 0.68 ? SKIN.pvc : t < 0.8 ? SKIN.camli : t < 0.89 ? SKIN.bantli : t < 0.93 ? SKIN.fransiz : t < 0.97 ? SKIN.modern : SKIN.eski;
       else skin = t < 0.34 ? SKIN.modern : t < 0.56 ? SKIN.camli : t < 0.8 ? SKIN.bantli : SKIN.pvc;
       if (kind === KIND.ticari && (floors <= 3 || hw * hd > 500)) skin = r(2) < 0.6 ? SKIN.ofis : SKIN.bantli;
     } else if (kind === KIND.ev) skin = r(1) < 0.6 ? SKIN.eski : SKIN.pvc;
@@ -231,6 +265,7 @@ export class Buildings {
     else if (kind === KIND.cami) skin = SKIN.tas;
     else if (kind === KIND.sanayi) skin = SKIN.sanayi;
     else if (kind === KIND.kulube) skin = SKIN.sagir;
+    if (photo) skin = SKIN[photo.skin];
     if (mine?.skin !== undefined && SKIN[mine.skin] !== undefined) skin = SKIN[mine.skin];
 
     // the walls, with the ground at either end of each
@@ -260,16 +295,20 @@ export class Buildings {
     const bodyY = floorY + (shops ? SHOP_H : 0);
     const top = bodyY + body * FLOOR + (kind === KIND.kulube ? 0 : 0.15);
 
-    const white = kind === KIND.okul || kind === KIND.kamu || kind === KIND.hastane || kind === KIND.cami;
-    const tint = mine?.tint ?? (white ? pick([0xf0ede4, 0xe9e2d0, 0xdfe3e2, 0xe6d6bd], r(3))
-      : kind === KIND.sanayi ? pick([0xb9c2c6, 0xa9b3a0, 0xc9c3b2, 0x9fb0bd], r(3))
-        : pick(TINTS, r(3)));
+    let [tint, trim, band] = [0, 0, 0];
+    if (photo) ({ tint, trim, band } = photo);
+    else if (kind === KIND.cami || kind === KIND.hastane) tint = pick([0xf0ede4, 0xe9e2d0, 0xdfe3e2, 0xe6d6bd], r(3));
+    else if (kind === KIND.sanayi) tint = pick([0xb9c2c6, 0xa9b3a0, 0xc9c3b2, 0x9fb0bd], r(3));
+    else [, , tint, trim, band] = pick(kind === KIND.okul || kind === KIND.kamu ? SCHOOLS : HOUSES, r(3));
+    // whoever lives there knows better
+    if (mine?.tint !== undefined) { tint = mine.tint; trim = 0; }
+    if (mine?.trim !== undefined) { trim = mine.trim; band = mine.band ?? 'v'; }
 
     const tiled = mine?.roof ? mine.roof === 'kiremit' : BLD.roof[i] < TILES;
     return {
       i, kind, x, z, c, s, rot, hw, hd, wx, wz, floors, body, shops, face: face % n, faces, skin, mine,
-      lo, hi, floorY, bodyY, top, tint, tiled, pitched: mine?.roof ? tiled : !!BLD.pitch[i],
-      balcony: body > 1 && (mine?.balcony ?? ((kind === KIND.apartman || kind === KIND.ev) && r(28) < 0.9)),
+      lo, hi, floorY, bodyY, top, tint, trim, band, seen: !!photo, tiled, pitched: mine?.roof ? tiled : !!BLD.pitch[i],
+      balcony: body > 1 && (mine?.balcony ?? photo?.balcony ?? ((kind === KIND.apartman || kind === KIND.ev) && r(28) < BALCONIES)),
       roof: mine?.roofTint ?? (tiled === BLD.roof[i] < TILES ? ROOF_COLOURS[BLD.roof[i]] : tiled ? 0xb5573c : 0xb9b2a4), seed: (r(6) * 255) | 0,
       u0: (r(7) * 4) | 0, v0: (r(8) * 4) | 0, shopRow: (r(9) * 4) | 0, shopSkin: r(10) < 0.5 ? SKIN.dukkan1 : SKIN.dukkan2, r
     };
@@ -528,13 +567,15 @@ export class Buildings {
   _walls(b, item) {
     M.fac1 = b.seed;
     for (const F of b.faces) {
-      const how = this._backing(b, F);
+      let how = this._backing(b, F);
+      if (b.mine?.foto?.includes(F.f)) how = 'foto';
       F.how = how;
       if (how === 'hidden') continue;
       const { span, gA, gB, f } = F;
       const bays = Math.max(1, Math.round(span / BAY));
       const bw = span / bays;
       const front = F.side > 0;
+      const flat = how === 'foto';
       const skin = how === 'blind' && !(b.mine && front) ? SKIN.sagir : b.skin;
       const foot = Math.min(gA, gB) - 0.35;
       const shop = b.shops && front && span > BLANK;
@@ -555,7 +596,7 @@ export class Buildings {
         else this._wall(b, F, 0, span, y0, b.bodyY, 0, b.u0, b.u0 + bays, b.shopRow, b.shopRow + 1, 190, 225);
         M.fac3 = 0;
         from = b.bodyY;
-        if (item) {
+        if (item && !flat) {
           // the ledge over the shops
           M.fac0 = SKIN.dam; M.colour(0xa9a59b);
           const o = 0.75;
@@ -575,9 +616,20 @@ export class Buildings {
       }
       M.fac0 = skin;
       const ao0 = item ? 168 : 110;
-      if (b.top - from > 0.05) this._wall(b, F, 0, span, from, b.top, 0, u0, u0 + bays, vAt(from), vAt(b.top), ao0, 255);
+      if (b.top - from > 0.05) {
+        const up = (a, z) => this._wall(b, F, a * bw, z * bw, from, b.top, 0, u0 + a, u0 + z, vAt(from), vAt(b.top), ao0, 255);
+        if (b.trim && b.band === 'v' && bays > 2 && !flat) {
+          // the second colour runs up the ends of the wall, or up its middle
+          const [a, z] = b.seed & 1 ? [1, bays - 1] : [bays >> 1, (bays >> 1) + (bays > 5 ? 2 : 1)];
+          const ends = !!(b.seed & 1);
+          M.colour(ends ? b.trim : b.tint); up(0, a); up(z, bays);
+          M.colour(ends ? b.tint : b.trim); up(a, z);
+          M.colour(b.tint);
+        } else up(0, bays);
+      }
 
       // glazed bays hang over the street from the first floor up
+      if (flat) continue;
       if (skin === SKIN.camli && F.side && span > 3 && b.body > 1) {
         const y0 = b.shops ? b.bodyY : b.bodyY + FLOOR;
         const reach = front ? 1.1 : 0.7;
@@ -592,12 +644,22 @@ export class Buildings {
   }
 
   _balconies(b, F, bays, bw, front) {
-    const cols = bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [b.r(29) < 0.5 ? 0 : bays - 1] : [1, bays - 2];
+    let cols = bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [b.r(29) < 0.5 ? 0 : bays - 1] : [1, bays - 2];
     if (!front && cols.length > 1) cols.length = 1;
+    if (front && b.mine?.where) cols = balconyBays(bays, b.mine.where);
     const { x: bx, z: bz, ax, az, ox, oz } = F;
     const d = front ? BALC_D : 1.0;
+    if (front && b.mine?.glazed) {
+      // closed in with glass, the whole height of the building
+      M.fac0 = SKIN.camli;
+      M.colour(b.tint);
+      const y0 = b.shops ? b.bodyY : b.bodyY + FLOOR;
+      const v = (y) => b.v0 + (y - b.bodyY) / FLOOR;
+      if (y0 < b.top - 2) for (const c of cols) this._oriel(b, F, c * bw + 0.1, (c + 1) * bw - 0.1, y0, b.top - 0.05, 1.1, 1, 2, v(y0), v(b.top - 0.05));
+      return;
+    }
     const glass = b.r(31) < 0.3;
-    const tone = pick([0xf1ede2, 0xe3ddd0, b.tint, b.tint, 0xcfcabd], b.r(32));
+    const tone = b.trim || pick([0xf1ede2, 0xe3ddd0, b.tint, b.tint, 0xcfcabd], b.r(32));
     M.fac3 = 0;
     for (let k = b.shops ? 0 : 1; k < b.body; k++) {
       const y = b.bodyY + k * FLOOR;
@@ -705,7 +767,7 @@ export class Buildings {
         kind: 'bina', index: i, x: BLD.x[i], y, z: BLD.z[i], rot: b.rot,
         height: b.top - y, hw: BLD.hw[i], hd: BLD.hd[i], colour: b.tint, walls: [],
         detail: tall ? {
-          skin: b.skin, tint: b.tint, house: b.pitched, baseY: b.bodyY - y, top: b.top - y, floors: b.body,
+          skin: b.skin, tint: b.tint, trim: b.trim, band: b.band, seed: b.seed, house: b.pitched, baseY: b.bodyY - y, top: b.top - y, floors: b.body,
           faces: b.faces, street: b.face, shops: b.shops
         } : null
       };
@@ -731,6 +793,7 @@ export class Buildings {
 
   /** Builds one building again, its square of the city with it. */
   change(i) {
+    this.photos.refit(i);
     for (const L of [this.near, this.far]) this.streamer.redo(L, BLD.x[i], BLD.z[i]);
   }
 

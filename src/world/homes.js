@@ -16,8 +16,13 @@ try {
 
 const at = (x, z) => `${Math.round(x)},${Math.round(z)}`;
 
-/** @returns {{floors?:number,skin?:string,tint?:number,roof?:string,roofTint?:number,shops?:boolean,balcony?:boolean}|undefined} */
+/** @returns {{floors?:number,skin?:string,tint?:number,trim?:number,band?:string,roof?:string,roofTint?:number,shops?:boolean,balcony?:boolean,glazed?:boolean,where?:string,foto?:number[]}|undefined} */
 export const homeOf = (x, z) => homes[at(x, z)];
+
+/** Every building somebody has described: `fn(x, z, look)`. */
+export function eachHome(fn) {
+  for (const k in homes) { const [x, z] = k.split(',').map(Number); fn(x, z, homes[k]); }
+}
 
 /** Lays `look` over what is known about a building; `null` forgets it all. */
 export function setHomeLook(x, z, look) {
