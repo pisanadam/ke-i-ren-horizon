@@ -40,7 +40,8 @@ export class RoadBuilder {
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
 vec4 tarA = texture2D(map, vMapUv);
 vec4 tarB = texture2D(map, vMapUv.yx * 0.137);
-diffuseColor.rgb *= tarA.rgb * (0.75 + tarB.g * 2.1);`);
+// as light, against a white wall, as the tarmac in the street photographs
+diffuseColor.rgb *= tarA.rgb * (0.75 + tarB.g * 2.1) * vec3(1.62, 1.56, 1.42);`);
     };
     asphalt.customProgramCacheKey = () => 'tarmac';
     return {

@@ -46,19 +46,34 @@ GitHub Pages'te yayınlamak için Pages kaynağını **bu dal + `/ (root)`** se�
 | --- | --- |
 | Yeri, yönü, taban biçimi | Harita. Girintisi, köşesi, çıkmasıyla; dikdörtgene yuvarlanmaz. OpenStreetMap'te eksik olan 12 bin kadar bina Microsoft'un taban haritasından eklendi |
 | Çatının cinsi ve rengi | Uydu görüntüsü (10 m çözünürlük): kiremit mi düz mü, hangi tonda |
-| Kat sayısı | 624 binada haritada yazılı. Kalanı açık yükseklik verileri ve kış gölgelerinden **tahmin** |
+| Kat sayısı | 624 binada haritada yazılı, 67 binada sokak fotoğrafından sayıldı. Kalanı açık yükseklik verileri ve kış gölgelerinden **tahmin** |
 | Hangi cephe sokağa bakıyor | Adresi kayıtlı 7.500 kadar binada adresindeki sokak, diğerlerinde en yakın sokak |
-| Duvar rengi, pencere, balkon, dükkân | **Gerçek değil**, oyun üretir. Keçiören için bunu gösteren açık bir kaynak yok |
+| Duvar rengi, ikinci renk, balkon, dükkân | **118 binada gerçek**: açık sokak fotoğraflarından ([KartaView](https://kartaview.org)) tek tek okundu. Diğerlerinde **tahmin**: renkler ve oranlar fotoğraflardaki binalardan alınır, ama o binanın kendi rengi değildir |
+| Asfaltın tonu | Aynı fotoğraflardan |
 
 Kat tahmini, kat sayısı bilinen 760 binada (her bölge kendi verisi görülmeden)
-sınandı: 3-4 katlı binaların %90'ı en fazla bir kat şaşıyor. Bina yükseldikçe
+sınandı: 3-4 katlı binaların %90'ı en fazla bir kat şaşıyor. Fotoğraftan sayılan
+69 binada (ikisi belirsiz diye oyunda kullanılmadı) tahminin %48'i tam, %84'ü en
+fazla bir kat farkla tutuyordu. Bina yükseldikçe
 hata büyüyor; 15 kat ve üstünde ortalama 5 kat. Atatürk Cumhuriyet Kulesi'nin
 yeri, taban çapı ve 197 metresi gerçektir, tepesinin ayrıntıları temsilîdir.
 
+Açık sokak fotoğrafları ilçenin yalnız ana yollarında var; görünen binalar
+hepsinin %2'sini geçmiyor. Duvar rengini ve balkonu uydudan okumak mümkün
+olmadığı için gerisi ancak fotoğrafla birebir olur. Bunun yolu oyunun içinde:
+
 **Kendi binanı birebir yap.** Haritada evinin üstüne dokun (ya da adresini
-yaz), *BİNAYI DÜZENLE*'ye bas: kat, cephe tipi, duvar ve çatı rengi, altındaki
-dükkân, balkon. Değişiklik şehirde hemen görünür ve bu tarayıcıda saklanır;
-*Sıfırla* geri alır. Ortak dünyada yalnız sen görürsün.
+yaz), *BİNAYI DÜZENLE*'ye bas.
+
+- **Cepheye fotoğraf koy.** Duvarı seç, telefonunla çektiğin fotoğrafı aç, dört
+  köşesini işaretle, *DUVARA AS*. Oyun fotoğrafı düzeltip duvara gerçek
+  boyutunda asar, binanın kalanını da fotoğraftaki sıva rengine boyar. Fotoğraf
+  yalnız bu tarayıcıda saklanır, hiçbir yere gönderilmez.
+- **Elle ayarla.** Kat, cephe tipi, duvar rengi, ikinci renk ve deseni, çatı,
+  dükkân, balkonun yeri ve camlı olup olmadığı.
+
+Değişiklik şehirde hemen görünür; *Sıfırla* geri alır. Ortak dünyada yalnız sen
+görürsün.
 
 OpenStreetMap'te eksik olan sokak adı ya da kapı numarası oyunda da eksiktir.
 Kapı numarası bulunamazsa haritada evinin üstüne dokunman yeter.
@@ -264,6 +279,9 @@ Ham verilerin ne olduğu ve gereken Python paketleri iki betiğin başında yaza
 - Kat tahmininde kullanılan yükseklikler: 3D-GloBFP ve GHS-BUILT-H
   (Avrupa Komisyonu, JRC), ikisi de CC BY 4.0.
 - Çatı renkleri ve gölgeler: değiştirilmiş Copernicus Sentinel verisi içerir.
+- Cephe renkleri, balkonlar ve fotoğraftan sayılan katlar: **© KartaView
+  katkıcıları**, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+  Bu fotoğraflardan okunan `src/world/facadeData.js` aynı lisansa tabidir.
 - Yükseklik: Terrarium karoları (SRTM ve diğer açık kaynaklar).
 - Yazı tipleri: Barlow ve Barlow Condensed, SIL Open Font License
   (`src/fonts/OFL.txt`).

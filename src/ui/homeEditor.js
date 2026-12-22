@@ -63,12 +63,22 @@ export function homeEditor(i, buildings, done) {
   function draw() {
     const b = buildings.spec(i);
     form.innerHTML = '';
+    const shots = b.mine?.foto?.length || 0;
+    const add = button(shots ? `Fotoğraflar (${shots})` : 'Cepheye fotoğraf koy', false, () => {
+      el.replaceChildren(wallPhoto(i, buildings, () => { el.replaceChildren(view, form); draw(); }));
+    });
+    row('Birebir', add);
+    const from = document.createElement('p');
+    from.className = 'home-from';
+    from.textContent = b.seen ? 'Bu binanın rengi, balkonu ve dükkânı gerçek bir sokak fotoğrafından okundu (KartaView).'
+      : 'Bu binanın fotoğrafı yok: rengi, balkonu ve dükkânı tahmin. Doğrusunu sen biliyorsan buradan düzelt.';
+    form.append(from);
     const n = document.createElement('b');
     n.textContent = b.floors;
     row('Kat', button('−', false, () => change({ floors: Math.max(1, b.floors - 1) })), n,
       button('+', false, () => change({ floors: Math.min(40, b.floors + 1) })));
     row('Cephe', ...FRONTS.map(([key, name]) => button(name, SKIN[key] === b.skin, () => change({ skin: key }))));
-    row('Duvar', ...swatches(WALLS, b.tint, (tint) => change({ tint, trim: b.trim })));
+    row('Duvar', ...swatches(WALLS, b.tint, (tint) => change({ tint, trim: b.trim, band: b.band || 'v' })));
     row('2. renk', button('Yok', !b.trim, () => change({ trim: 0 })), ...swatches(WALLS, b.trim, (trim) => change({ trim, band: b.band || 'v' })));
     if (b.trim) {
       row('Deseni', button('Dikey şerit', b.band !== 'h', () => change({ trim: b.trim, band: 'v' })),
@@ -85,11 +95,6 @@ export function homeEditor(i, buildings, done) {
         button('Camlı', b.balcony && glazed, () => change({ balcony: true, glazed: true, where: b.mine?.where || 'yan' })));
       if (b.balcony) row('Yeri', ...PLACES.map(([key, name]) => button(name, b.mine?.where === key, () => change({ balcony: true, where: key }))));
     }
-    const shots = b.mine?.foto?.length || 0;
-    const add = button(shots ? `Fotoğraflar (${shots})` : 'Cepheye fotoğraf koy', false, () => {
-      el.replaceChildren(wallPhoto(i, buildings, () => { el.replaceChildren(view, form); draw(); }));
-    });
-    row('Birebir', add);
     const last = document.createElement('div');
     last.className = 'map-card-row';
     const ok = button('TAMAM', false, done);
@@ -137,7 +142,7 @@ function front(ctx, b, photo = null) {
   const ends = b.seed & 1;
   const mid = bays >> 1;
   const second = (k) => v && (ends ? k === 0 || k === bays - 1 : k >= mid && k < mid + (bays > 5 ? 2 : 1));
-  const out = b.balcony && b.skin !== SKIN.camli ? balconyBays(bays, b.mine?.where) : [];
+  const out = b.balcony && b.skin !== SKIN.camli ? balconyBays(bays, b.mine?.where, b.r(29)) : [];
   for (let r = 0; r < b.body; r++) {
     y -= fl;
     for (let k = 0; k < bays; k++) {

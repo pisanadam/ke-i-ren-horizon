@@ -355,6 +355,7 @@ kbd { display: inline-block; min-width: 24px; padding: 2px 7px; margin-right: 4p
 .home-edit { display: grid; grid-template-columns: minmax(0, 220px) 1fr; gap: 16px; align-items: start; }
 .home-edit canvas { width: 100%; position: sticky; top: 0; }
 .home-form { display: grid; gap: 9px; }
+.home-from { margin: 2px 0 0; font-size: 12px; line-height: 1.35; opacity: .72; }
 .home-row { display: grid; grid-template-columns: 58px 1fr; align-items: center; font-size: 14px; }
 .home-row > div { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding-left: 4px; }
 .home-row b { font: 600 24px/1 var(--disp); min-width: 32px; text-align: center; }

@@ -132,6 +132,14 @@ function fillRing(X, Z, convex) {
  * the view distance, and 200 m squares round the car where walls are cut into
  * cells that can be knocked out, balconies hang and roofs have their clutter.
  */
+/**
+ * Paint as it was measured -> paint that looks like it here. Sun, shade and the
+ * film curve darken the middle of the range: a wall at half the brightness of a
+ * white one has to be painted a little lighter than that to come out so.
+ */
+const lit = (c) => c && [16, 8, 0].reduce((v, k) => v | Math.min(255, Math.round(248 * (((c >> k) & 255) / 238) ** 0.85)) << k, 0);
+for (const s of SEEN) { s[2] = lit(s[2]); s[3] = lit(s[3]); }
+
 /** The buildings that were photographed, and the paint they were found in. */
 const seen = new Map();
 for (const s of SEEN) {
@@ -151,8 +159,9 @@ const isRed = (c) => (c >> 16) > 1.45 * ((c >> 8) & 255);
 const HOUSES = SEEN.filter((s) => !['kamu', 'ofis', 'sanayi', 'sagir'].includes(s[5]) && (!isRed(s[2]) || s[9] % 3 === 0));
 const SCHOOLS = SEEN.filter((s) => s[5] === 'kamu');
 
-/** Which bays of a wall have balconies, as seen from the street. */
-export function balconyBays(bays, where) {
+/** Which bays of a wall have balconies, as seen from the street; `chance` settles it where nobody said. */
+export function balconyBays(bays, where, chance = 0) {
+  if (!where) return bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [chance < 0.5 ? 0 : bays - 1] : [1, bays - 2];
   const l = bays > 5 ? 1 : 0;
   if (where === 'sol') return [l];
   if (where === 'sag') return [bays - 1 - l];
@@ -644,9 +653,8 @@ export class Buildings {
   }
 
   _balconies(b, F, bays, bw, front) {
-    let cols = bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [b.r(29) < 0.5 ? 0 : bays - 1] : [1, bays - 2];
+    const cols = balconyBays(bays, front && b.mine?.where, b.r(29));
     if (!front && cols.length > 1) cols.length = 1;
-    if (front && b.mine?.where) cols = balconyBays(bays, b.mine.where);
     const { x: bx, z: bz, ax, az, ox, oz } = F;
     const d = front ? BALC_D : 1.0;
     if (front && b.mine?.glazed) {
