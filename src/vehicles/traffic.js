@@ -26,6 +26,8 @@ const BODY_DIST = 210;
 const PARKED_REACH = QUALITY.tier === 'mobile' ? 22 : 46;
 const MAX_PARKED = QUALITY.tier === 'mobile' ? 8 : 26;
 const _parkedColour = new THREE.Color();
+const LIT = new THREE.Color(1, 1, 1);
+const UNLIT = new THREE.Color(0.1, 0.1, 0.1);
 const SPAWN_MAX = QUALITY.trafficSpawnMax;
 const DESPAWN = QUALITY.trafficSpawnMax + 100;
 
@@ -96,7 +98,7 @@ export class Traffic {
       const detail = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS + MAX_PARKED) : null;
       const detailFar = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS) : null;
       const glass = parts.glass ? new THREE.InstancedMesh(parts.glass, glassMat, MAX_AGENTS + MAX_PARKED) : null;
-      const glow = parts.glow ? new THREE.InstancedMesh(parts.glow, this.glowMaterial, MAX_AGENTS) : null;
+      const glow = parts.glow ? new THREE.InstancedMesh(parts.glow, this.glowMaterial, MAX_AGENTS + MAX_PARKED) : null;
       const wheels = new THREE.InstancedMesh(parts.wheel, detailMat, (MAX_AGENTS + MAX_PARKED) * 4);
 
       for (const m of [paint, detail, glass, glow, wheels]) {
@@ -601,7 +603,7 @@ export class Traffic {
       t.paint.setColorAt(i, a.colour);
       if (t.detail) t.detail.setMatrixAt(i, dummy.matrix);
       if (t.glass) t.glass.setMatrixAt(i, dummy.matrix);
-      if (t.glow) t.glow.setMatrixAt(i, dummy.matrix);
+      if (t.glow) { t.glow.setMatrixAt(i, dummy.matrix); t.glow.setColorAt(i, LIT); }
 
       // wheels get their own transforms so they actually turn
       const carMat = dummy.matrix.clone();
@@ -616,9 +618,6 @@ export class Traffic {
       }
     }
 
-    // a parked car has its lights off
-    for (const t of this.types) t.moving = t.cursor;
-
     // ---- and the ones left at the kerb, which are the same cars ---------
     for (const c of parked) {
       const t = this.byId[c.type];
@@ -629,6 +628,8 @@ export class Traffic {
       t.paint.setColorAt(i, _parkedColour.setHex(c.it.colour));
       if (t.detail) t.detail.setMatrixAt(i, dummy.matrix);
       if (t.glass) t.glass.setMatrixAt(i, dummy.matrix);
+      // lamps, but nobody has them on
+      if (t.glow) { t.glow.setMatrixAt(i, dummy.matrix); t.glow.setColorAt(i, this._dark ? UNLIT : LIT); }
       const carMat = dummy.matrix.clone();
       for (const w of t.parts.wheels) {
         dummy.position.set(w.x, w.y, w.z);
@@ -654,6 +655,9 @@ export class Traffic {
       t.paintFar.setMatrixAt(i, dummy.matrix);
       t.paintFar.setColorAt(i, a.colour);
       if (t.detailFar) t.detailFar.setMatrixAt(i, dummy.matrix);
+      // behind the near ones in the same buffers: no holes for windows
+      if (t.glass) t.glass.setMatrixAt(t.cursor + i, dummy.matrix);
+      if (t.glow) { t.glow.setMatrixAt(t.cursor + i, dummy.matrix); t.glow.setColorAt(t.cursor + i, LIT); }
       t.midCount = t.farCursor;
     }
 
@@ -680,8 +684,12 @@ export class Traffic {
       if (t.paintFar.instanceColor) t.paintFar.instanceColor.needsUpdate = true;
       if (t.detail) { t.detail.count = t.cursor; t.detail.instanceMatrix.needsUpdate = true; }
       if (t.detailFar) { t.detailFar.count = t.midCount; t.detailFar.instanceMatrix.needsUpdate = true; }
-      if (t.glass) { t.glass.count = t.cursor; t.glass.instanceMatrix.needsUpdate = true; }
-      if (t.glow) { t.glow.count = t.moving; t.glow.instanceMatrix.needsUpdate = true; }
+      for (const m of [t.glass, t.glow]) {
+        if (!m) continue;
+        m.count = t.cursor + t.midCount;
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
       t.wheels.count = t.wheelCursor;
       t.wheels.instanceMatrix.needsUpdate = true;
     }
@@ -699,6 +707,7 @@ export class Traffic {
   }
 
   setNight(isNight) {
+    this._dark = isNight;
     this.glowMaterial.color.setScalar(isNight ? 1.0 : 0.29);
   }
 }
