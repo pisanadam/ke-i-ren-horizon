@@ -68,7 +68,7 @@ class RemotePlayer {
       });
     }
     const spec = CAR_BY_ID[specId] || CARS[0];
-    this.car = createPlayerCar(spec, colour ?? spec.colours[0]);
+    this.car = createPlayerCar(spec, colour ?? spec.colours[0], 'mid');
     this.group.add(this.car.group);
   }
 

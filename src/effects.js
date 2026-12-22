@@ -156,36 +156,48 @@ export class Effects {
     geo.setAttribute('aTint', new THREE.BufferAttribute(this.smokeTintArr, 3));
 
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uMap: { value: softDotTexture() } },
+      uniforms: { uMap: { value: softDotTexture() }, uLight: { value: 1 }, uTall: { value: 720 } },
       vertexShader: `
         attribute float aSize;
         attribute float aAlpha;
         attribute vec3 aTint;
+        uniform float uTall;
         varying float vAlpha;
         varying vec3 vTint;
+        varying float vSeed;
         void main() {
           vAlpha = aAlpha;
           vTint = aTint;
+          vSeed = float(gl_VertexID % 61);
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = aSize * (320.0 / max(1.0, -mv.z));
+          gl_PointSize = aSize * uTall * projectionMatrix[1][1] * 0.32 / max(1.0, -mv.z);
           gl_Position = projectionMatrix * mv;
         }
       `,
       fragmentShader: `
         uniform sampler2D uMap;
+        uniform float uLight;
         varying float vAlpha;
         varying vec3 vTint;
+        varying float vSeed;
         void main() {
-          float a = texture2D(uMap, gl_PointCoord).a * vAlpha;
-          if (a < 0.01) discard;
-          gl_FragColor = vec4(vTint, a);
+          // a torn edge instead of a ball: the outline wanders with the angle
+          vec2 q = gl_PointCoord - 0.5;
+          float an = atan(q.y, q.x) + vSeed;
+          float r = length(q) * (2.3 + 0.35 * sin(an * 3.0 + vSeed * 5.0) + 0.22 * sin(an * 7.0 - vSeed * 3.0));
+          float a = smoothstep(1.0, 0.0, r) * (0.75 + 0.25 * sin(q.x * 17.0 + vSeed * 9.0) * sin(q.y * 15.0 + vSeed)) * vAlpha;
+          if (a < 0.006) discard;
+          gl_FragColor = vec4(vTint * vTint * uLight * (1.05 - q.y * 0.5), a);
         }
       `,
       transparent: true,
       depthWrite: false
     });
 
+    this.smokeMat = mat;
     this.smokeMesh = new THREE.Points(geo, mat);
+    const size = new THREE.Vector2();
+    this.smokeMesh.onBeforeRender = (r) => { mat.uniforms.uTall.value = r.getDrawingBufferSize(size).y; };
     this.smokeMesh.frustumCulled = false;
     this.smokeMesh.renderOrder = 3;
     this.scene.add(this.smokeMesh);
@@ -370,8 +382,9 @@ export class Effects {
       p.vy += 0.6 * dt;
       p.vx *= 1 - 1.6 * dt;
       p.vz *= 1 - 1.6 * dt;
-      this.smokeSize[i] = p.size * (1 + (1 - t) * 2.4);
-      this.smokeAlpha[i] = t * t * 0.55;
+      // it comes off the tyre as nothing much and swells
+      this.smokeSize[i] = p.size * (0.8 + (1 - t) * 3.4);
+      this.smokeAlpha[i] = Math.min(1, (1 - t) * 7) * t * t * 0.42;
     }
     this.smokeGeo.attributes.position.needsUpdate = true;
     this.smokeGeo.attributes.aSize.needsUpdate = true;

@@ -1198,6 +1198,12 @@ class Game {
     if (v.damage >= 1) {
       // With wrecking switched off the shell still takes everything it can —
       // it simply never gives up. The bar sits full and you drive on in it.
+      // In a race it is a rewind to the last gate instead: nobody wants to
+      // lose the whole thing to one lamp post.
+      if (this.play.race && this.play.recover()) {
+        this.hud.showToast('Ağır kaza · son kapıdan devam', 2.4);
+        return;
+      }
       if (this.canWreck) {
         this._wreckCar();
         return;
@@ -1655,7 +1661,7 @@ class Game {
         );
       }
 
-      if (Math.random() < clamp(slip, 0, 1) * dt * 42) {
+      if (Math.random() < clamp(slip, 0, 1) * dt * 64) {
         const tint = v.onRoad ? [0.85, 0.85, 0.84] : [0.72, 0.64, 0.46];
         this.effects.emitSmoke(
           x + (Math.random() - 0.5) * 0.5,
@@ -1678,12 +1684,13 @@ class Game {
     const on = this.headlightsManual === null ? night > 0.5 : this.headlightsManual;
 
     this.city.setNight(night);
+    this.effects.smokeMat.uniforms.uLight.value = lerp(1.15, 0.1, night);
     // traffic lights and other cars
     this.traffic.setNight(night > 0.4);
 
     // player lights
     const main = on && this.mainBeam;
-    const target = on ? (main ? 110 : 62) : 0;
+    const target = on ? (main ? 420 : 230) : 0;
     for (const beam of this.headBeams) {
       beam.intensity = damp(beam.intensity, target, 7, dt);
       beam.visible = beam.intensity > 0.05;

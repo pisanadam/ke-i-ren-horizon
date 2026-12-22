@@ -27,7 +27,7 @@ const GRADES = {
   // stations round the plan, rows up the flank, rows in to the middle, then
   // the same for the glasshouse
   high: { u: 124, a: 22, d: 12, c: 56, s: 8, r: 5, t: 9, fine: true, gaps: true, floor: true, gap: 0.0065, wheel: 2 },
-  mid: { u: 66, a: 13, d: 8, c: 32, s: 5, r: 3, t: 7, fine: false, gaps: true, floor: true, gap: 0.009, wheel: 1 },
+  mid: { u: 52, a: 10, d: 5, c: 26, s: 4, r: 3, t: 4, fine: false, gaps: true, floor: true, gap: 0.009, wheel: 1 },
   low: { u: 34, a: 6, d: 3, c: 16, s: 2, r: 2, t: 2, fine: false, gaps: false, floor: false, low: true, wheel: 0 }
 };
 
@@ -324,12 +324,27 @@ export function createPlayerCar(spec, colourHex, grade = 'high') {
 
   const bodyRoot = new THREE.Group();
   group.add(bodyRoot);
+
+  // The traffic's version of the same car does two jobs here: it is what
+  // throws the shadow, a twentieth of the triangles for the same outline, and
+  // it stands in for the whole car once that is too far off to tell.
+  const lite = spec.body === 'pram' ? null : buildCarParts(spec, 'low');
+  const near = [];
+  const far = [];
+  if (lite) {
+    const ghost = new THREE.Mesh(join([lite.paint.clone(), lite.detail.clone()]), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    ghost.castShadow = true;
+    // a finger's width inside the real one, or the panels shade themselves
+    ghost.scale.set(0.96, 0.97, 0.985);
+    bodyRoot.add(ghost);
+  }
   const put = (geo, mat, shadow = false) => {
     if (!geo) return null;
     const m = new THREE.Mesh(geo, mat);
-    m.castShadow = shadow;
+    m.castShadow = shadow && !lite;
     m.receiveShadow = shadow;
     bodyRoot.add(m);
+    near.push(m);
     return m;
   };
   put(parts.paint, paintMat, true);
@@ -372,6 +387,19 @@ export function createPlayerCar(spec, colourHex, grade = 'high') {
   const pane = put(parts.glass, mats.glass);
   if (pane) { pane.renderOrder = 2; clear.push(pane); }
 
+  if (lite) {
+    const glass = MATS.glass();
+    glass.transparent = false;
+    glass.opacity = 1;
+    for (const [g, m] of [[lite.paint, paintMat], [lite.detail, mats.detail], [lite.glass, glass], [lite.glow, MATS.glow()]]) {
+      const k = new THREE.Mesh(g, m);
+      k.visible = false;
+      bodyRoot.add(k);
+      far.push(k);
+    }
+  }
+
+  const wheelsLite = [];
   const wheelMeshes = parts.wheels.map((w) => {
     const holder = new THREE.Group();
     holder.position.set(w.x, w.y, w.z);
@@ -381,8 +409,15 @@ export function createPlayerCar(spec, colourHex, grade = 'high') {
     if (w.x < 0) side.rotation.y = Math.PI;
     const tyre = new THREE.Mesh(parts.tyre, mats.detail);
     const rim = new THREE.Mesh(parts.rim, mats.rim);
-    tyre.castShadow = true;
+    tyre.castShadow = !lite;
     side.add(tyre, rim);
+    near.push(tyre, rim);
+    if (lite) {
+      const w2 = new THREE.Mesh(lite.wheel, mats.detail);
+      w2.castShadow = true;
+      side.add(w2);
+      wheelsLite.push(w2);
+    }
     if (w.s) side.scale.setScalar(w.s);
     spin.add(side);
     holder.add(spin);
@@ -390,17 +425,32 @@ export function createPlayerCar(spec, colourHex, grade = 'high') {
       const cal = new THREE.Mesh(parts.caliper, mats.gloss);
       if (w.x < 0) cal.rotation.y = Math.PI;
       holder.add(cal);
+      near.push(cal);
     }
     holder.userData = { front: w.front, spin, baseX: w.x, baseY: w.y, baseZ: w.z, radius: w.r ?? spec.wheelRadius };
     group.add(holder);
     return holder;
   });
 
+  // near by, the plain wheel only throws the shadow of the good one
+  const hidden = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+  for (const w of wheelsLite) w.material = hidden;
+  let away = false;
+
   return {
     group, bodyRoot, paintMat, headMat, tailMat, signMat, wheelMeshes, spec, driver,
     detailMat: mats.detail, chromeMat: mats.chrome, glassMat: mats.glass, wheelMat: mats.rim,
     dims: parts.dims, lamp: parts.lamp, eye: parts.inner?.eye ?? null, parts,
     setColour(hex) { paintMat.color.setHex(hex); },
+    /** Swap to the plain version when it is down the road. */
+    setFar(on) {
+      if (!lite || away === on) return;
+      away = on;
+      for (const m of near) m.visible = !on;
+      for (const m of far) m.visible = on;
+      for (const w of wheelsLite) w.material = on ? mats.detail : hidden;
+      if (driver && !on) driver.visible = this._manned !== false && !this._inside;
+    },
     /** Somebody at the wheel, or an empty seat. */
     setDriver(on) { this._manned = on; if (driver) driver.visible = on && !this._inside; },
     /** Seen from the driver's seat: nobody in the way, and no film on the glass. */

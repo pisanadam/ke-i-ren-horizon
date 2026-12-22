@@ -306,7 +306,7 @@ export class SkyEnv {
     this.sun.target.updateMatrixWorld();
     // the hand-over from sun to moon happens while neither gives any light
     const hand = Math.min(1, Math.abs(elevDeg + 3) / 3);
-    this.sun.intensity = (moonlit ? 0.34 : power) * hand;
+    this.sun.intensity = (moonlit ? 0.62 : power) * hand;
     this.sun.color.copy(sunCol);
     this.sun.castShadow = (this.shadowLevel ?? 2) > 0 && elevDeg > 1.5;
 
@@ -314,7 +314,7 @@ export class SkyEnv {
     // The hemisphere light is a stand-in for the sky. Once a real environment
     // map is doing that job it has to give way, or the scene is lit twice.
     const ibl = this.scene.environment ? clamp(this.scene.environmentIntensity ?? 0, 0, 1) : 0;
-    this.hemi.intensity = fillPower * 1.9 * (1 - 0.62 * ibl);
+    this.hemi.intensity = fillPower * 1.9 * (1 - 0.62 * ibl) * lerp(1.8, 1, day);
     this.hemi.color.copy(fill);
     this.hemi.groundColor.copy(bounce);
 

@@ -54,14 +54,16 @@ void main() {
 
 const RAYS = /* glsl */`
 varying vec2 vUv;
-uniform sampler2D tMap; uniform vec2 uSun;
+uniform sampler2D tMap; uniform vec2 uSun; uniform vec2 uStep;
+// Twice over the picture: long strides towards the sun, then short ones that
+// fill the gaps between them. No dice thrown, so nothing to see but light.
 void main() {
-  vec2 d = (uSun - vUv) / 14.0;
-  vec2 p = vUv + d * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  vec2 d = (uSun - vUv) * uStep.x;
+  vec2 p = vUv;
   vec3 s = vec3(0.0);
-  float w = 1.0;
-  for (int i = 0; i < 14; i++) { s += texture2D(tMap, clamp(p, 0.002, 0.998)).rgb * w; w *= 0.92; p += d; }
-  gl_FragColor = vec4(s * 0.09, 1.0);
+  float w = 1.0, t = 0.0;
+  for (int i = 0; i < 12; i++) { s += texture2D(tMap, clamp(p, 0.002, 0.998)).rgb * w; t += w; w *= uStep.y; p += d; }
+  gl_FragColor = vec4(s / t, 1.0);
 }`;
 
 const FINAL = /* glsl */`
@@ -146,7 +148,7 @@ export class Post {
     this.mUp.blending = THREE.CustomBlending;
     this.mUp.blendSrc = THREE.OneFactor;
     this.mUp.blendDst = THREE.OneFactor;
-    this.mRays = mat(RAYS, { tMap: v(null), uSun: v(new THREE.Vector2()) });
+    this.mRays = mat(RAYS, { tMap: v(null), uSun: v(new THREE.Vector2()), uStep: v(new THREE.Vector2()) });
     this.mFinal = mat(FINAL, {
       tScene: v(null), tBloom: v(null), tRays: v(null),
       uTint: v(new THREE.Color()), uFlash: v(new THREE.Color(1, 1, 1)),
@@ -168,8 +170,8 @@ export class Post {
   }
 
   _free() {
-    for (const t of [this.scene, this.rays, ...(this.chain || [])]) t?.dispose();
-    this.scene = this.rays = this.chain = null;
+    for (const t of [this.scene, this.rays, this.rays0, ...(this.chain || [])]) t?.dispose();
+    this.scene = this.rays = this.rays0 = this.chain = null;
     this.w = 0;
   }
 
@@ -187,6 +189,7 @@ export class Post {
     let bh = h / 4;
     for (let i = 0; i < 5 && bh > 6; i++) { this.chain.push(make(bw, bh)); bw /= 2; bh /= 2; }
     this.rays = make(w / 4, h / 4);
+    this.rays0 = make(w / 8, h / 8);
   }
 
   _pass(material, target) {
@@ -240,6 +243,10 @@ export class Post {
       if (rays > 0.01) {
         this.mRays.uniforms.tMap.value = c[Math.min(1, c.length - 1)].texture;
         this.mRays.uniforms.uSun.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+        this.mRays.uniforms.uStep.value.set(1 / 12, 0.92);
+        this._pass(this.mRays, this.rays0);
+        this.mRays.uniforms.tMap.value = this.rays0.texture;
+        this.mRays.uniforms.uStep.value.set(1 / 144, 1);
         this._pass(this.mRays, this.rays);
       }
     }
@@ -256,7 +263,7 @@ export class Post {
     f.tScene.value = this.scene.texture;
     f.tBloom.value = c[0].texture;
     f.tRays.value = this.rays.texture;
-    f.uRays.value = rays * 0.5;
+    f.uRays.value = rays * 0.36;
     f.uTint.value.copy(o.sunColour);
     f.uBloom.value = 0.42 + o.night * 0.3;
     f.uRush.value = this.rush * (this.rushScale ?? 1);

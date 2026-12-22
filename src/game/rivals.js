@@ -49,7 +49,7 @@ export class Rivals {
       const side = (i % 2 ? 1 : -1) * Math.min(1.9, p.hw * 0.42);
       this.cars.push({
         name: who[i][0], skill: who[i][2] * (0.86 + level * 0.16), spec, car, colour: who[i][1],
-        s: 24 + (Math.ceil(count / 2) - row) * 8.5, lane: side, want: side, v: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, spin: 0,
+        s: 24 + (Math.ceil(count / 2) - row) * 8.5 - (i % 2) * 3.4, lane: side, want: side, v: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, spin: 0,
         top: spec.topSpeed, pull: Math.min(13, (spec.power / spec.mass) * 0.92), grip: spec.grip, time: 0, done: false, mood: rng() * 9
       });
     }
@@ -76,7 +76,7 @@ export class Rivals {
       if (go && !c.done) {
         const gap = c.s - me.s;
         // the elastic: metres ahead cost pace, metres behind find some
-        const pace = clamp(1 - gap / 1400, 0.86, 1.1) * c.skill;
+        const pace = clamp(1 - gap / 900, 0.8, 1.1) * c.skill;
         want = Math.min(c.top, p.v * Math.sqrt(c.grip) * 1.02) * pace;
         // brake for whatever is slowest between here and where the car could stop
         const look = 12 + (c.v * c.v) / 22;
@@ -85,17 +85,23 @@ export class Rivals {
           const vq = q.v * Math.sqrt(c.grip) * 1.02 * pace;
           want = Math.min(want, Math.sqrt(vq * vq + 2 * 9.5 * d));
         }
-      } else if (c.done) want = 12;
+      } else if (c.done) want = 9;
 
       // ---- room for everybody
       c.mood += dt;
       const room = Math.max(0.4, p.hw - c.spec.width * 0.5 - 0.7);
       let lane = clamp(-p.bend * 160, -0.8, 0.8) * room + Math.sin(c.mood * 0.35) * room * 0.18;
       for (const o of this.cars) {
+        if (o === c || o.done) continue;
         const d = o.s - c.s;
-        if (o === c || d < -1 || d > 13 || Math.abs(o.lane - c.lane) > 2.2) continue;
-        lane = o.lane > 0 ? o.lane - 2.6 : o.lane + 2.6;
-        if (d < 7) want = Math.min(want, Math.max(0, o.v - 0.5));
+        const side = o.lane - c.lane;
+        if (Math.abs(d) < 4.6) {
+          // alongside: lean away from each other, nobody waits for anybody
+          if (Math.abs(side) < 2.3) lane = c.lane + ((side || c.skill - o.skill) > 0 ? -1.4 : 1.4);
+        } else if (d > 0 && d < 14 && Math.abs(side) < 2.1) {
+          lane = o.lane > 0 ? o.lane - 2.6 : o.lane + 2.6;
+          if (d < 7.5) want = Math.min(want, Math.max(3, o.v * 0.96));
+        }
       }
       const v = me.vehicle;
       const dx = v.position.x - c.x;
@@ -104,7 +110,7 @@ export class Rivals {
       const aside = -(dx * p.dz - dz * p.dx);
       if (ahead > 0 && ahead < 15 && Math.abs(aside) < 4) {
         lane = c.lane + (aside > 0 ? -2.8 : 2.8);
-        if (ahead < 6.5 && Math.abs(aside) < 1.7) want = Math.min(want, Math.max(0, v.speed - 0.5));
+        if (ahead < 6.5 && Math.abs(aside) < 1.7) want = Math.min(want, Math.max(2.5, v.speed - 0.5));
       }
       c.want = clamp(lane, -room, room);
       c.lane = damp(c.lane, c.want, 1.7, dt);
@@ -112,11 +118,18 @@ export class Rivals {
       const pull = c.v < 9 ? 7.5 : c.pull * Math.max(0.12, 1 - c.v / (c.top * 1.02));
       if (go) c.v += clamp(want - c.v, -11 * dt, Math.min(pull, 9) * dt);
       c.v = Math.max(0, c.v);
+      if (c.done) {
+        // over the line and out of the way: straight on, then gone
+        c.out += dt;
+        if (c.out > 2.2) { c.car.group.visible = false; continue; }
+        c.over = (c.over || 0) + c.v * dt;
+      }
       c.s = Math.min(L - 0.5, c.s + c.v * dt);
-      if (!c.done && c.s >= L - 3) { c.done = true; c.time = time; }
+      if (!c.done && c.s >= L - 3) { c.done = true; c.out = 0; c.time = time; }
 
       this._place(c, dt);
-      this._touch(c, v, dt);
+      if (!c.done) this._touch(c, v, dt);
+      c.car.setFar(Math.hypot(c.x - v.position.x, c.z - v.position.z) > 38);
       this._draw(c, dt);
     }
   }
@@ -124,8 +137,9 @@ export class Rivals {
   _place(c, dt) {
     const p = this.course.at(c.s, this._p);
     // right of travel is (-dz, dx)
-    const x = p.x - p.dz * c.lane + (c.px || 0);
-    const z = p.z + p.dx * c.lane + (c.pz || 0);
+    const over = Math.max(0, (c.over || 0) - 3);
+    const x = p.x - p.dz * c.lane + (c.px || 0) + p.dx * over;
+    const z = p.z + p.dx * c.lane + (c.pz || 0) + p.dz * over;
     if (c.px) { c.px *= Math.exp(-2.4 * dt); c.pz *= Math.exp(-2.4 * dt); }
     const vx = x - c.x;
     const vz = z - c.z;

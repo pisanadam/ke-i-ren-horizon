@@ -180,7 +180,7 @@ export class Play {
     });
     if (g.state !== 'driving') { g.traffic.setClosed(false); return; }
     const order = this.plan.indexOf(prepared);
-    this.rivals.line(course, g.vehicle.spec, Math.min(1, 0.25 + order * 0.07 + (this.profile.d.races[prepared.def.id]?.wins || 0) * 0.08), 5, order + 1);
+    this.rivals.line(course, g.vehicle.spec, Math.min(1, 0.06 + order * 0.09 + (this.profile.d.races[prepared.def.id]?.wins || 0) * 0.08), 5, order + 1);
     this.rivals.setNight(g.skyEnv.lightsOn > 0.4);
     this.race = new RaceSession(prepared);
     this.race.dist = prepared.length;

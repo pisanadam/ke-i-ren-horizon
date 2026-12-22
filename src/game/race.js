@@ -203,8 +203,14 @@ export class RaceSession {
     const g = this.gate;
     const ahead = (x - g.x) * g.dx + (z - g.z) * g.dz;
     const aside = Math.abs((x - g.x) * g.dz - (z - g.z) * g.dx);
-    if (ahead < 0 || ahead > 26) return null;
-    if (aside > g.hw + 3.2) return aside < 46 ? this._miss() : null;
+    // the last one only wants to be reached: there may be nowhere to go past it
+    if (this.index === this.race.gates.length - 1 && ahead > -3 && at.s > this.race.length - 8 && aside < g.hw + 6) { this.index++; this.state = 'done'; return 'finish'; }
+    // stayed on the street and went past it: a clipped corner is not a miss
+    const past = at.s > g.s + 0.5 && at.s < g.s + 60 && at.off < g.hw + 4.5;
+    if (!past) {
+      if (ahead < 0 || ahead > 26) return null;
+      if (aside > g.hw + 3.2) return aside < 46 ? this._miss() : null;
+    }
     this._said = false;
     this.index++;
     if (this.index >= this.race.gates.length) { this.state = 'done'; return 'finish'; }
