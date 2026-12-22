@@ -20,7 +20,7 @@ import { AddressBook } from './ui/search.js';
 
 import { createPlayerCar } from './vehicles/carModel.js';
 import { Vehicle } from './vehicles/vehicle.js';
-import { BodyDamage } from './vehicles/damage.js';
+import { BodyDamage, settleDamage } from './vehicles/damage.js';
 import { Topple, toughness } from './world/topple.js';
 import { Traffic } from './vehicles/traffic.js';
 import { OnFoot } from './vehicles/onFoot.js';
@@ -1583,6 +1583,7 @@ class Game {
       this.city.update(focus.x, focus.z, onFoot ? 0 : v.x, onFoot ? 0 : v.z, this.streamBudget, this.clockTime);
       this.pedestrians.update(dt, this.clockTime, focus, driving ? this.vehicle : null);
       this.effects.update(dt);
+      settleDamage(3);
       this.topple.update(dt, this._bumper());
       this.rigid.update(dt, focus);
       this.brickRubble.update(dt, focus);

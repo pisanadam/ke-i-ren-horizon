@@ -42,8 +42,10 @@ export function crushForce(depth, soft = 1) { return (F0 + K * depth) / soft; }
 
 /** One lattice value, the same every time it is asked for. */
 function lattice(ix, iy, iz, seed) {
-  const s = Math.sin(ix * 127.1 + iy * 311.7 + iz * 74.7 + seed * 113.5) * 43758.5453;
-  return (s - Math.floor(s)) * 2 - 1;
+  let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(iz, 2147483029) ^ Math.imul(seed, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  return (h ^ (h >>> 16)) / 2147483648;
 }
 
 /**
@@ -151,6 +153,21 @@ const weldMold = (m) => (m.groups ??= weldGroups(m.base, m.baseN, m.base.length 
 
 /** Gets the slow part done ahead of time. */
 export function prepareMold(geo) { const m = moldOf(geo); if (m.baseN) weldMold(m); return m; }
+
+/** Cars with panels that have moved and are not shaded for it yet. */
+const pending = new Set();
+/**
+ * Metal goes in at once; how it catches the light is worked out a panel at a
+ * time, over the next frame or two, and once for any number of blows.
+ * @param {number} ms how long this frame can spare
+ */
+export function settleDamage(ms = 3) {
+  const until = performance.now() + ms;
+  for (const d of pending) {
+    if (d.gone || d.settle(until)) pending.delete(d);
+    if (performance.now() >= until) return;
+  }
+}
 
 /** Panels that can be pushed in, on one built car. */
 export class BodyDamage {
@@ -308,7 +325,6 @@ export class BodyDamage {
       let hit = false;
 
       for (let i = 0, j = 0; i < count; i++, j += 3) {
-        touched[i] = 0;
         // most of the car is nowhere near it
         const rx = arr[j] - cx;
         const rz = arr[j + 2] - cz;
@@ -332,8 +348,7 @@ export class BodyDamage {
 
       if (!hit) continue;
       p.pos.needsUpdate = true;
-      if (p.nrm) this._renormal(p, touched);
-      if (p.col && (p.lamp || p.paint)) this._scuff(p, touched);
+      p.dirty = true;
       any = true;
     }
 
@@ -348,8 +363,21 @@ export class BodyDamage {
       q.tilt = Math.max(-0.3, Math.min(0.3, q.tilt + Math.sign(u.baseX) * k * 0.9));
     });
 
-    if (any) this.dents++;
+    if (any) { this.dents++; pending.add(this); }
     return any;
+  }
+
+  /** @returns {boolean} whether every panel is done */
+  settle(until) {
+    for (const p of this.panels) {
+      if (!p.dirty) continue;
+      if (p.nrm) this._renormal(p, p.touched);
+      if (p.col && (p.lamp || p.paint)) this._scuff(p, p.touched);
+      p.touched.fill(0);
+      p.dirty = false;
+      if (performance.now() >= until) return !this.panels.some((q) => q.dirty);
+    }
+    return true;
   }
 
   /** Creased and scraped where the metal has moved a long way, lamps out. */
@@ -447,6 +475,7 @@ export class BodyDamage {
   /** Straightens everything out again. */
   repair() {
     for (const p of this.panels) {
+      if (p.dirty) { p.touched.fill(0); p.dirty = false; }
       const m = p.mold;
       p.pos.array.set(m.base);
       p.pos.needsUpdate = true;

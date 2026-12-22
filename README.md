@@ -66,7 +66,22 @@ V12, prototip ve canavar kamyona. Gövdeler
 gövdesi de temsilîdir. Her araç bir stil sayfasından kod ile preslenir; üç ayrıntı düzeyi vardır (oyuncu
 aracı ortalama 90 bin, trafikteki hâli 4 bin üçgen). Kokpitte direksiyon
 döner, göstergeler yanar. Garajda boya, jant, cam, rüzgârlık, süspansiyon ve
-performans parçaları değişir. Kaporta vurduğun yerden ezilir.
+performans parçaları değişir.
+
+### Çarpışmalar
+
+Çarpınca hiçbir şey parçalara ayrılıp saçılmaz; sac bükülür, araçlar itilir.
+
+- **Arabalar:** İki araç da hıza ve ağırlığa göre, vurulduğu yerden ezilir:
+  kaput katlanır, kapı göçer, aks kayar, far söner. Çarpılan araba itilir,
+  savrulur, gerekirse devrilir ve önündekine çarpar. Hafif dokunduğun araç
+  birkaç saniye sonra yoluna devam eder. Hurdaya çıkan araba da bütün kalır.
+- **Ağaçlar:** Hızın yetmezse sallanır, yaprak döker ve biraz eğri kalır;
+  yeterse köküyle devrilir ya da arkasındaki binaya yaslanır.
+- **Direkler ve ışıklar:** Dibinden kopar, arabanın üstünden dönerek düşer.
+  Durak katlanır, çöp kutusu yuvarlanır.
+- **Duvarlar:** Araba ezilir, duvardan birkaç tuğla dökülür. İçinden geçmek
+  için yaklaşık 80 km/s gerekir; o zaman duvar tuğla tuğla açılır.
 
 ## Kontroller
 
@@ -122,7 +137,7 @@ harita menzilinin dışındalarsa işaretleri doğru yönde çembere sabitlenir.
 
 **Yıkım herkeste aynı.** Bir oyuncunun kırdığı her şey (bina duvarındaki
 delikler, sökülen tuğlalar, devrilen direk, ağaç ve park etmiş arabalar) odadaki
-herkesin ekranında da kırılır. Gönderilen tek şey kısa bir olaydır: ne kırıldı,
+herkesin ekranında da olur. Gönderilen tek şey kısa bir olaydır: neye çarpıldı,
 nerede durduğu, darbe noktası ve hızı. Her makine aynı darbeyi kendi şehrine
 uygular. Tuğlaların "şansı" rastgele değil konumlarından türetildiği için delik
 herkeste tuğlası tuğlasına aynı açılır; oyuncular farklı grafik profilinde olsa

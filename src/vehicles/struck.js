@@ -879,9 +879,11 @@ export class StruckCars {
         // a knock is a knock: swear, and drive on
         s.idle += dt;
         const worst = Math.max(s.crush.f, s.crush.b, s.crush.l, s.crush.r);
-        if (s.idle > 3 && worst < 0.2 && s.up.y > 0.94 && Math.hypot(s.x - vehicle.position.x, s.z - vehicle.position.z) > 4 && this.traffic.rejoin(a, s)) {
-          if (s.box) { this.world.colliders.remove(s.box); s.box = null; }
-          s.riding = true;
+        if (s.idle > 3 && worst < 0.2 && s.up.y > 0.94 && Math.hypot(s.x - vehicle.position.x, s.z - vehicle.position.z) > 4) {
+          if (this.traffic.rejoin(a, s)) {
+            if (s.box) { this.world.colliders.remove(s.box); s.box = null; }
+            s.riding = true;
+          } else s.idle = 1;               // cannot get back from here; look again in a bit
         }
       } else if (s.riding) {
         s.place(a.x, a.y, a.z, a.yaw, a.pitch, a.roll);

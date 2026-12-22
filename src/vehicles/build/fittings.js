@@ -220,13 +220,15 @@ export function fit(shell, S, Q, out, dressed) {
   };
   const plates = [];
   // in strips, so that they bend with whatever they are screwed to
-  const sheet = () => new THREE.PlaneGeometry(0.46, 0.1, Q.low ? 1 : 10, Q.low ? 1 : 2);
+  const bends = !Q.low || Q.gaps;
+  const lift = bends && Q.low ? 0.032 : 0.018;
+  const sheet = () => new THREE.PlaneGeometry(0.46, 0.1, bends ? 10 : 1, bends ? 2 : 1);
   if (S.plate !== false) {
     const f = S.face.plate ?? 0.2; const b = S.back.plate ?? 0.45;
-    if (f !== null) { const p = plateAt(0.0, f, false); if (p) plates.push(seat(sheet(), { ...p, x: 0, nx: 0, ny: p.ny * 0.4 }, 0.012)); }
-    const p = plateAt(shell.total, b, true); if (p) plates.push(seat(sheet(), { ...p, x: 0, nx: 0, ny: p.ny * 0.4 }, 0.012));
-    if (Q.low) plates.splice(0).forEach((g) => T.geo(g, 0xe9ebee)); else plates.forEach((g) => { const c = g.clone(); const q = c.attributes.position; void q; });
-    for (const g of plates) { const n = g.attributes.normal; T.geo(new THREE.BoxGeometry(0.48, 0.12, 0.012).applyMatrix4(facing(g, n, -0.007)), 0x0b0c0d); }
+    if (f !== null) { const p = plateAt(0.0, f, false); if (p) plates.push(seat(sheet(), { ...p, x: 0, nx: 0, ny: p.ny * 0.4 }, lift)); }
+    const p = plateAt(shell.total, b, true); if (p) plates.push(seat(sheet(), { ...p, x: 0, nx: 0, ny: p.ny * 0.4 }, lift));
+    if (Q.low) plates.splice(0).forEach((g) => T.geo(g, 0xe9ebee));
+    for (const g of plates) { const n = g.attributes.normal; T.geo(new THREE.BoxGeometry(0.48, 0.12, 0.01, Q.low ? 1 : 10, Q.low ? 1 : 2, 1).applyMatrix4(facing(g, n, -0.014)), 0x0b0c0d); }
   }
 
   // ---- the badge: horns on a disc
