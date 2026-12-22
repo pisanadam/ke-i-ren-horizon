@@ -263,7 +263,9 @@ const ROAD = like(COUPE, {           // no roof
 });
 
 const stripes = (colour, w0, w1) => ({ colour, f: (sh) => (d, o) => { const x = Math.abs(d[o]); void sh; return Math.min(x - w0, w1 - x); } });
-const flashes = (colour, y0, y1, slope) => ({ colour, kinds: 1, f: (sh) => (d, o) => { const y = d[o + 1] - d[o + 2] * slope; void sh; return Math.min(y - y0, y1 - y, (d[o + 3] - 0.45) * 0.25); } });
+const flashes = (colour, y0, y1, slope) => ({ colour, kinds: 1,
+  edges: [(d, o) => d[o + 3] - 0.45, (d, o) => d[o + 1] - d[o + 2] * slope - y0, (d, o) => y1 - d[o + 1] + d[o + 2] * slope],
+  f: (sh) => (d, o) => { const y = d[o + 1] - d[o + 2] * slope; void sh; return Math.min(y - y0, y1 - y, (d[o + 3] - 0.45) * 0.25); } });
 
 /** Every car, by its id in the catalogue. */
 export const STYLES = {

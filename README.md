@@ -64,7 +64,7 @@ da eksiktir. Kapı numarası bulunamazsa haritada evinin üstüne dokunman yeter
 V12, prototip ve canavar kamyona. Gövdeler
 özgün tasarımdır; yalnızca Tesla Model S ve Togg T10X gerçek adını taşır, onların
 gövdesi de temsilîdir. Her araç bir stil sayfasından kod ile preslenir; üç ayrıntı düzeyi vardır (oyuncu
-aracı yaklaşık 100 bin, trafikteki aynı araç 4 bin üçgen). Kokpitte direksiyon
+aracı ortalama 90 bin, trafikteki hâli 4 bin üçgen). Kokpitte direksiyon
 döner, göstergeler yanar. Garajda boya, jant, cam, rüzgârlık, süspansiyon ve
 performans parçaları değişir. Kaporta vurduğun yerden ezilir.
 

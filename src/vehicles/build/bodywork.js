@@ -147,7 +147,12 @@ export function dress(shell, S, Q, out) {
 
     // ---- windscreen and back window
     const front = (g) => (d, o) => smin(d[o + 10] - w.post - g, smin(cab.z0 - w.sill - g - d[o + 11], d[o + 11] - cab.z1 - w.head - g, 0.05), 0.07);
-    const rear = (g) => (d, o) => smin(d[o + 10] - w.postR - g, smin(cab.z2 - w.headR - g - d[o + 11], d[o + 11] - cab.z3 - w.sillR - g, 0.05), 0.07);
+    const raked = (g) => (d, o) => smin(d[o + 10] - w.postR - g, smin(cab.z2 - w.headR - g - d[o + 11], d[o + 11] - cab.z3 - w.sillR - g, 0.05), 0.07);
+    // a van's back is a wall: along the car there is nothing to measure the
+    // window by, so it goes by height
+    const foot = deck(0, cab.z3);
+    const upright = (g) => (d, o) => smin(d[o + 10] - w.postR - g, smin(smin(C.yt - w.headR - g - d[o + 1], d[o + 1] - foot - w.sillR - 0.05 - g, 0.05), (cab.z2 + 0.01 - d[o + 11]) * 6, 0.02), 0.07);
+    const rear = cab.z2 - cab.z3 < w.headR + w.sillR + 0.1 && C.yt - foot > 0.7 ? upright : raked;
     const pane = (f, frit) => {
       if (fine) G.refine(f(0), 0.05, TOP | RAIL);
       let gl;
@@ -402,15 +407,23 @@ export function dress(shell, S, Q, out) {
   }
 
   // ---------------------------------------------------------------- liveries
+  let skin = [P];
   for (const L of S.livery || []) {
+    const kinds = L.kinds ?? 255;
     const f = L.f(shell, S);
-    if (fine) P.refine(f, 0.06, L.kinds ?? 255);
-    const [x, rest] = P.split(f, L.kinds ?? 255);
-    P = rest;
-    out.gloss.add(x, L.colour);
+    if (fine) skin[0].refine(f, 0.06, kinds);
+    // On the traffic's big panels a narrow stripe falls between the corners,
+    // so there each edge of it is cut on its own.
+    const cuts = !fine && L.edges ? L.edges : [f];
+    const next = [];
+    for (let x of skin) {
+      for (const c of cuts) { const [on, off] = x.split(c, kinds); next.push(off); x = on; }
+      out.gloss.add(x, L.colour);
+    }
+    skin = next;
   }
 
-  out.paint.add(P);
+  for (const p of skin) out.paint.add(p);
   return { whole, nose, tail, yOf, wellIn };
 }
 
