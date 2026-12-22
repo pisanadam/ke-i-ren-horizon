@@ -490,7 +490,7 @@ vec4 paneLook(vec2 cell, float seed, float shop, out vec3 glow) {
   on = mix(on, 0.4, flat_);
   on = mix(on, step(0.18, h1), shop);
   vec3 lamp = mix(vec3(1.0, 0.66, 0.33), vec3(0.8, 0.9, 1.0), step(0.8, h1));
-  lamp = mix(lamp, vec3(1.0, 0.9, 0.74), shop);
+  lamp = mix(lamp, mix(vec3(1.0, 0.82, 0.56), vec3(0.86, 0.95, 1.0), step(0.6, h2)), shop);
   glow = lamp * on * (0.55 + 0.45 * h3) * mix(1.0, 0.7, cover) * uNight;
   return vec4(col, on);
 }`;
@@ -535,9 +535,11 @@ diffuseColor.rgb = mix(body, mix(look.rgb, skin.rgb * 0.55, vFac.w), pane);`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, 0.07, pane);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 0.0;')
       .replace('#include <emissivemap_fragment>', `
-totalEmissiveRadiance = paneGlow * pane * 1.5;
+// a shop shows its shelves, brightest under the ceiling lights
+vec3 inside = mix(vec3(0.95), (skin.rgb * 1.5 + 0.1) * (0.22 + 0.5 * fract(vCell.y)), vFac.w);
+totalEmissiveRadiance = paneGlow * pane * inside;
 // shop signs are lit boxes
-totalEmissiveRadiance += skin.rgb * step(0.56, skin.a) * step(skin.a, 0.7) * uNight * 1.6 * vFac.w;`)
+totalEmissiveRadiance += skin.rgb * step(0.56, skin.a) * step(skin.a, 0.7) * uNight * 1.25 * vFac.w;`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
 // a pane is a mirror at a glance and a hole up close
 material.specularColor = mix(material.specularColor, vec3(0.13, 0.145, 0.16), pane);

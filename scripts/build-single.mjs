@@ -28,7 +28,7 @@ const result = await build({
   legalComments: 'none',
   write: false,
   outdir: resolve(root, '.singlefile'),
-  loader: { '.css': 'css' },
+  loader: { '.css': 'css', '.woff2': 'dataurl' },
   logLevel: 'warning'
 });
 

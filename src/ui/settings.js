@@ -45,9 +45,16 @@ const DEFS = [
   },
   {
     tab: 'video', key: 'envLight', label: 'Gökyüzü aydınlatması', live: true,
-    values: [{ v: 0.06, t: 'Zayıf' }, { v: 0.10, t: 'Normal' }, { v: 0.16, t: 'Güçlü' }],
-    def: () => 0.10,
+    values: [{ v: 0.6, t: 'Zayıf' }, { v: 0.9, t: 'Normal' }, { v: 1.25, t: 'Güçlü' }],
+    def: () => 0.9,
     note: 'Gökyüzünün sahneyi ne kadar aydınlattığı ve boyanın onu ne kadar yansıttığı.'
+  },
+  {
+    tab: 'video', key: 'post', label: 'Sinema efektleri', live: true,
+    values: [{ v: 0, t: 'Kapalı' }, { v: 1, t: 'Hafif' }, { v: 2, t: 'Tam' }],
+    def: () => PRESET_LIVE[PRESET].post,
+    note: 'Işık parlaması, renk düzeni ve film eğrisi. Tam ayarda hız bulanıklığı ' +
+      've güneş huzmeleri de gelir.'
   },
   {
     tab: 'video', key: 'resScale', label: 'Çözünürlük ölçeği', live: true,
@@ -206,7 +213,7 @@ export class Settings {
     document.getElementById('settings-fast')?.addEventListener('click', () => {
       Object.assign(this.values, {
         resScale: 0.75, shadows: 1, reflections: 1, viewDistance: 2,
-        particles: 0.5, fog: 1, fpsTarget: 60, antialias: 0
+        particles: 0.5, fog: 1, fpsTarget: 60, antialias: 0, post: 1
       });
       this._save();
       this.applyAll();
@@ -391,6 +398,7 @@ export class Settings {
     g.city?.setViewDistance(v.viewDistance);
     g.streamBudget = v.streamBudget;
     if (g.skyEnv) g.skyEnv.fogScale = v.fog;
+    g.post.setLevel(v.post);
 
     if (g.reflections) {
       g.reflections.setMode(['kapalı', 'gökyüzü', 'dinamik'][v.reflections] ?? 'gökyüzü');

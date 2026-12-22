@@ -44,7 +44,8 @@ const PUBLIC_WORLD_ROOM = '064010';
 import { RtcTransport } from './net/rtc.js';
 import { clamp, damp, lerp, makeRng } from './util/math.js';
 import { installTouchGuards } from './util/touchGuards.js';
-import { QUALITY, IS_TOUCH } from './quality.js';
+import { QUALITY, IS_TOUCH, PRESET, PRESET_LIVE } from './quality.js';
+import { Post } from './post.js';
 
 /** How fast you have to be going, in m/s, to take each thing out. */
 const NEED_SPEED = { cop: 3, lamba: 5, durak: 6, agac: 7, park: 8, bina: 22 };
@@ -109,15 +110,22 @@ class Game {
     // else in the settings it has to be read before there is a Settings to
     // read it from.
     let aa = true;
+    let post = PRESET_LIVE[PRESET].post;
     try {
       const saved = JSON.parse(localStorage.getItem('kecioren-ayarlar') || '{}');
       if (saved.antialias === 0) aa = false;
+      if (typeof saved.post === 'number') post = saved.post;
     } catch { /* bozuk kayıt kenarları yumuşak bıraksın */ }
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: aa,
+      // with the film pass on, the smoothing happens in its buffer instead
+      antialias: aa && !post,
       powerPreference: 'high-performance'
     });
+    this.renderer.info.autoReset = false;
+    this.post = new Post(this.renderer);
+    this.post.samples = aa ? 4 : 0;
+    this.post.setLevel(post);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY.pixelRatio));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -415,9 +423,8 @@ class Game {
    * One spotlight aimed down the middle was the old rig, which lit the road
    * as an even wash with no shape to it. A real pair throws two overlapping
    * cones from where the lamps actually are, with a dipped beam that stops
-   * short and a main beam that reaches; the glow cones and the pool of light
-   * on the tarmac are what sell it in the dark, since the scene has no
-   * volumetric lighting to do it for free.
+   * short and a main beam that reaches; the pool of light on the tarmac is
+   * what sells it in the dark.
    */
   _setupHeadlights() {
     const rig = new THREE.Group();
@@ -427,7 +434,6 @@ class Game {
     const lampZ = spec.length * 0.5 - 0.06;
 
     this.headBeams = [];
-    this.headCones = [];
 
     for (const side of [-1, 1]) {
       const beam = new THREE.SpotLight(0xfff2d8, 0, 120, 0.44, 0.55, 1.4);
@@ -437,24 +443,6 @@ class Game {
       rig.add(beam, beam.target);
       this.headBeams.push(beam);
 
-      // the visible shaft of light, only worth drawing after dark
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(1, 1, 18, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0xffeec8, transparent: true, opacity: 0, depthWrite: false,
-          // Additive *and* fogged renders the fog colour into the shape, which
-          // turns an invisible glow into a solid grey wedge after dark.
-          blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false
-        })
-      );
-      // apex at the lamp, opening away from the car — the other way round
-      // puts the wide end on the bonnet and the beam points backwards
-      cone.rotation.x = -Math.PI / 2;
-      cone.scale.set(2.2, 22, 2.2);
-      cone.position.set(side * half, lampY - 0.18, lampZ + 11);
-      cone.renderOrder = 3;
-      rig.add(cone);
-      this.headCones.push(cone);
     }
 
     // Pool on the tarmac. Shaped like a beam pattern — narrow at the car,
@@ -748,7 +736,7 @@ class Game {
    *
    * Three.js already culls back faces by default, but a handful of surfaces
    * are deliberately double-sided — the embankments, the ramp skirts, the
-   * headlight cones — because they are open shells you can end up behind.
+   * skirts of the ramps — because they are open shells you can end up behind.
    * "Agresif" forces even those to a single side, which halves their
    * fragment cost at the price of the odd surface vanishing from behind.
    */
@@ -1603,11 +1591,20 @@ class Game {
       const t0 = performance.now();
       this.update(dt);
       const t1 = performance.now();
-      this.renderer.render(this.scene, this.camera);
+      this._render(dt);
       this._msUpdate += t1 - t0;
       this._msDraw += performance.now() - t1;
     };
     requestAnimationFrame(tick);
+  }
+
+  _render(dt) {
+    this.renderer.info.reset();
+    const sky = this.skyEnv;
+    this.post.render(this.scene, this.camera, {
+      speed: this.state === 'driving' ? this.vehicle.speed : 0,
+      sun: sky.sunPos, sunColour: sky.sun.color, day: sky.dayFactor, night: sky.lightsOn, dt
+    });
   }
 
   /**
@@ -1892,14 +1889,6 @@ class Game {
       // main beam looks further ahead and flattens out
       beam.angle = damp(beam.angle, main ? 0.36 : 0.46, 5, dt);
       beam.distance = main ? 165 : 105;
-    }
-    const coneTarget = on ? (0.012 + night * 0.022) * (main ? 1.5 : 1) : 0;
-    for (const cone of this.headCones) {
-      cone.material.opacity = damp(cone.material.opacity, coneTarget, 6, dt);
-      cone.visible = cone.material.opacity > 0.004;
-      const reach = main ? 34 : 22;
-      cone.scale.y = damp(cone.scale.y, reach, 5, dt);
-      cone.position.z = (this.vehicle.spec.length * 0.5 - 0.06) + cone.scale.y * 0.5;
     }
     const pool = this.headlightPool.material.uniforms.uOpacity;
     pool.value = damp(pool.value, on ? (0.16 * night + 0.05) * (main ? 1.35 : 1) : 0, 6, dt);

@@ -86,14 +86,9 @@ export class Reflections {
 
     // How much of the scene's light comes from the environment.
     //
-    // The map is the procedural sky with the sun still in it, so its radiance
-    // runs an order of magnitude above 1 — feeding that in whole would both
-    // double-count the directional light and wash the city out. Measured
-    // against the old hemisphere-lit look, 0.10 lifts the average frame by
-    // about a tenth without clipping a single extra highlight: shadows fill
-    // in, nothing blooms. Surfaces that are meant to act as mirrors undo this
-    // with their own envMapIntensity.
-    this.intensity = 0.10;
+    // The sky is painted at the brightness it is seen at and the sun disc is
+    // left out of the capture, so the map can be used very nearly as it is.
+    this.intensity = 0.9;
     scene.environmentIntensity = this.intensity;
 
     /** The sky's material, so the sun disc can be left out of a capture. */
@@ -134,8 +129,8 @@ export class Reflections {
     // the light has moved, the cube looks somewhere else — blacks the world
     // out just the same, so the check comes round again every so often.
     this._sinceCheck += dt;
-    if (this.checked && this._sinceCheck > 20) {
-      this._sinceCheck = 0;
+    if (this.checked && !this._again && this._sinceCheck > 40) {
+      this._again = true;           // it costs two whole frames: once is enough
       this.checked = false;
     }
 
@@ -178,9 +173,12 @@ export class Reflections {
      */
     const disc = this.skyMaterial?.uniforms?.showSunDisc;
     const discWas = disc?.value;
+    const grey = this.skyMaterial?.uniforms?.uGrey;
     if (disc) disc.value = 0;
+    if (grey) grey.value = 0.62;
     this.cubeCam.update(renderer, this.scene);
     if (disc) disc.value = discWas;
+    if (grey) grey.value = 0;
     renderer.shadowMap.enabled = shadows;
 
     this.target = this.pmrem.fromCubemap(this.cubeRT.texture, this.target);

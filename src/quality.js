@@ -172,23 +172,23 @@ const PROFILES = {
  */
 export const PRESET_LIVE = {
   dusuk: {
-    resScale: 0.75, shadows: 0, reflections: 0, viewDistance: 3, particles: 0.5,
+    resScale: 0.75, post: 0, shadows: 0, reflections: 0, viewDistance: 3, particles: 0.5,
     fog: 0.6, farClip: 2000, antialias: 0, culling: 2, skidMarks: 0, fpsTarget: 60
   },
   orta: {
-    resScale: 0.9, shadows: 1, reflections: 1, viewDistance: 3, particles: 0.5,
+    resScale: 0.9, post: 1, shadows: 1, reflections: 1, viewDistance: 3, particles: 0.5,
     fog: 1, farClip: 3200, antialias: 0, culling: 1, skidMarks: 1, fpsTarget: 60
   },
   yuksek: {
-    resScale: 1, shadows: 2, reflections: 2, viewDistance: 3, particles: 1,
+    resScale: 1, post: 2, shadows: 2, reflections: 2, viewDistance: 3, particles: 1,
     fog: 1, farClip: 9000, antialias: 1, culling: 1, skidMarks: 1, fpsTarget: 60
   },
   cokyuksek: {
-    resScale: 1, shadows: 2, reflections: 2, viewDistance: 3, particles: 1,
+    resScale: 1, post: 2, shadows: 2, reflections: 2, viewDistance: 3, particles: 1,
     fog: 1.5, farClip: 9000, antialias: 1, culling: 1, skidMarks: 1, fpsTarget: 60
   },
   ultra: {
-    resScale: 1.25, shadows: 2, reflections: 2, viewDistance: 3, particles: 1.6,
+    resScale: 1.25, post: 2, shadows: 2, reflections: 2, viewDistance: 3, particles: 1.6,
     fog: 1.5, farClip: 9000, antialias: 1, culling: 1, skidMarks: 1, fpsTarget: 0
   }
 };
