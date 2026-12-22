@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { buildingsIn } from './ground.js';
-import { BLD, POINTS, COVER, coverAt } from './cityData.js';
+import { POINTS, COVER, coverAt, buildingAt } from './cityData.js';
 import { TileLayer } from './stream.js';
 import { isReserved } from './reserve.js';
 import { QUALITY } from '../quality.js';
@@ -63,16 +62,7 @@ export class Trees {
       const S = net.seg;
       if (d < S.hw[i] + off) return false;
     }
-    let hit = false;
-    buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
-      if (hit) return;
-      const dx = x - BLD.x[j];
-      const dz = z - BLD.z[j];
-      const c = Math.cos(BLD.rot[j]);
-      const s = Math.sin(BLD.rot[j]);
-      if (Math.abs(dx * c - dz * s) < BLD.hw[j] + wide && Math.abs(dx * s + dz * c) < BLD.hd[j] + wide) hit = true;
-    });
-    return !hit;
+    return buildingAt(x, z, wide) < 0;
   }
 
   * _tile(x0, z0, size, ix, iz) {

@@ -1,7 +1,7 @@
 /**
  * Builds the city around the car and lets go of it behind.
  *
- * A one-to-one Keçiören is a hundred square kilometres, 38 000 buildings and
+ * A one-to-one Keçiören is a hundred square kilometres, 48 000 buildings and
  * sixteen hundred kilometres of street: far more than can be meshed up front
  * or held in memory. So everything but the hills on the horizon is made in
  * squares, on demand. Each kind of thing — ground, tarmac, house fronts, lamp
@@ -141,6 +141,19 @@ export class Streamer {
       }
     }
     this.stats.worst = Math.max(this.stats.worst, performance.now() - t0);
+  }
+
+  /** Throws away the square a point is in, so that it is made afresh. */
+  redo(L, x, z) {
+    const ix = Math.floor(x / L.size);
+    const iz = Math.floor(z / L.size);
+    const k = L.key(ix, iz);
+    const t = L.tiles.get(k);
+    if (t?.tile) L.dispose(t.tile);
+    L.tiles.delete(k);
+    // half made of the old: start that one over as well
+    if (this.job && this.job.L === L && this.job.ix === ix && this.job.iz === iz) this.job = null;
+    this.invalidate();
   }
 
   get idle() { return !this.job && !this.queue.length; }

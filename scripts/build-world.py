@@ -2,24 +2,26 @@
 """
 Turns raw OpenStreetMap extracts and an elevation raster into the game world.
 
-    python3 -I scripts/build-world.py <osm-dir> <dem.npy> src/world/realData.js
+    python3 -I scripts/build-world.py <osm-dir> <dem.npy> <buildings.json> src/world/realData.js
 
 The game is a 1:1 model of Keciören: every street, neighbourhood boundary and
-building footprint below comes from OpenStreetMap, and the hills come from the
-Terrarium elevation tiles. Nothing is fetched when the game runs — this script
+building footprint below comes from OpenStreetMap (with Microsoft's footprints
+where it has gaps), roofs and storeys from `measure-buildings.py`, and the
+hills from the Terrarium elevation tiles. Nothing is fetched when the game runs — this script
 packs it all into one generated module, quantised to ten centimetres.
 
 What it does, in order:
 
   1. projects everything to metres around (LAT0, LON0), north = -Z, east = +X
   2. joins street segments that carry on into each other
-  3. breaks every building footprint into oriented rectangles
+  3. keeps every building's footprint corner for corner; plain rectangles are
+     stored as such, winding ones also get the rectangles that fill them
   4. works out how wide each street can really be between its buildings, and
      trims the few footprints that still stand in the carriageway
-  5. estimates storeys where the map does not record them
+  5. finds the wall that faces the street — its own street, if it has an address
   6. writes a columnar byte stream, deflated and base64-coded
 
-Map data (c) OpenStreetMap contributors, ODbL.
+Map data (c) OpenStreetMap contributors, ODbL. Needs numpy and shapely.
 """
 import base64
 import glob
@@ -32,6 +34,9 @@ import zlib
 from collections import Counter, defaultdict
 
 import numpy as np
+from shapely import LineString, Point, Polygon, STRtree, distance, make_valid, points
+from shapely.geometry.polygon import orient
+from shapely.ops import unary_union
 
 LAT0, LON0 = 40.002, 32.852
 HALF = 5200.0
@@ -43,7 +48,14 @@ NEAR_TILE = 200.0
 DEM_STEP = 40.0
 DEM_HALF = 7000.0
 
-OSM, DEM, OUT = sys.argv[1:4]
+OSM, DEM, BUILDINGS, OUT = sys.argv[1:5]
+
+
+def polygons(g):
+    """The polygons in whatever a geometry operation gave back."""
+    if g.geom_type == 'Polygon':
+        return [] if g.is_empty else [g]
+    return [q for part in getattr(g, 'geoms', []) for q in polygons(part)]
 
 
 def proj(lat, lon):
@@ -285,7 +297,7 @@ BK = {
     'service': 'kulube', 'cabin': 'kulube', 'greenhouse': 'kulube', 'farm_auxiliary': 'kulube', 'ruins': 'kulube',
 }
 #: modelled by hand in landmarks.js, so the plain footprint is left out
-MODELLED = {414061005}
+MODELLED = {414061005, 1124719663}
 
 
 def dominant_angle(p):
@@ -300,30 +312,18 @@ def dominant_angle(p):
     return math.atan2(sz, sx) / 4
 
 
-def to_rects(p):
-    """A polygon as a few oriented rectangles: [(cx, cz, hu, hv, angle)]."""
-    ang = dominant_angle(p)
-    c, s = math.cos(ang), math.sin(ang)
-    loc = [(x * c + z * s, -x * s + z * c) for x, z in p]
+def fill(loc):
+    """The few big rectangles that together make up a shape, along its own axes.
+
+    They overlap: each is grown until it meets the outline, so a hipped roof
+    put on every one of them joins up the way the real one does.
+    """
     u0, u1 = min(q[0] for q in loc), max(q[0] for q in loc)
     v0, v1 = min(q[1] for q in loc), max(q[1] for q in loc)
-    A = abs(area2(loc)) / 2
-    box = max(1e-6, (u1 - u0) * (v1 - v0))
-
-    def back(a0, a1, b0, b1):
-        u, v = (a0 + a1) / 2, (b0 + b1) / 2
-        return (u * c - v * s, u * s + v * c, (a1 - a0) / 2, (b1 - b0) / 2, ang)
-    if A / box > 0.84 or min(u1 - u0, v1 - v0) < 6:
-        # a slightly skewed quad: keep its real area rather than its bounding box
-        k = math.sqrt(max(0.6, min(1.0, A / box)))
-        cu, cv = (u0 + u1) / 2, (v0 + v1) / 2
-        hu, hv = (u1 - u0) / 2 * k, (v1 - v0) / 2 * k
-        return [back(cu - hu, cu + hu, cv - hv, cv + hv)]
-    # cover the shape greedily with the largest rectangles that fit in it
-    step = max(1.0, max(u1 - u0, v1 - v0) / 70)
+    step = max(.5, max(u1 - u0, v1 - v0) / 90)
     nu, nv = max(1, int((u1 - u0) / step)), max(1, int((v1 - v0) / step))
     su, sv = (u1 - u0) / nu, (v1 - v0) / nv
-    g = np.zeros((nv, nu), bool)
+    whole = np.zeros((nv, nu), bool)
     for j in range(nv):
         z = v0 + (j + .5) * sv
         xs = []
@@ -334,12 +334,11 @@ def to_rects(p):
         xs.sort()
         for a, b in zip(xs[::2], xs[1::2]):
             i0, i1 = math.ceil((a - u0) / su - .5), math.floor((b - u0) / su - .5)
-            g[j, max(0, i0):i1 + 1] = True
+            whole[j, max(0, i0):i1 + 1] = True
+    g = whole.copy()
     total = g.sum()
-    if not total:
-        return []
     out, covered = [], 0
-    while covered < total * 0.93 and len(out) < 6:
+    while total and covered < total * 0.95 and len(out) < 8:
         best = (0, 0, 0, 0, 0)
         h = [0] * nu
         for j in range(nv):
@@ -357,12 +356,19 @@ def to_rects(p):
                     start = k
                 st.append((start, cur))
         a, i0, i1, j0, j1 = best
-        w, d = (i1 - i0) * su, (j1 - j0) * sv
-        if a <= 0 or (out and (min(w, d) < 3.4 or w * d < 22)):
+        if a <= 0 or (out and (min((i1 - i0) * su, (j1 - j0) * sv) < 2.2 or a * su * sv < 9)):
             break
-        out.append(back(u0 + i0 * su, u0 + i1 * su, v0 + j0 * sv, v0 + j1 * sv))
         g[j0:j1, i0:i1] = False
         covered += a
+        while i0 > 0 and whole[j0:j1, i0 - 1].all():
+            i0 -= 1
+        while i1 < nu and whole[j0:j1, i1].all():
+            i1 += 1
+        while j0 > 0 and whole[j0 - 1, i0:i1].all():
+            j0 -= 1
+        while j1 < nv and whole[j1, i0:i1].all():
+            j1 += 1
+        out.append((u0 + i0 * su, u0 + i1 * su, v0 + j0 * sv, v0 + j1 * sv))
     return out
 
 
@@ -446,20 +452,18 @@ for e in load('n_shop'):
 
 print('binalar')
 bld = []
-tagged = Grid(200)
-for e in load('b??', 'x_bld_*'):
-    if e['type'] != 'way' or e['id'] in MODELLED:
+for e in json.load(open(BUILDINGS, encoding='utf-8')):
+    if e['id'] in MODELLED:
         continue
     t = e['tags']
-    p = geom(e)
-    if len(p) > 1 and p[0] == p[-1]:
-        p = p[:-1]
-    if len(p) < 3:
-        continue
-    A = abs(area2(p)) / 2
-    cx, cz = sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p)
+    g = Polygon(e['ring'])
+    if not g.is_valid:
+        g = max(polygons(make_valid(g)), key=lambda q: q.area, default=Polygon())
+    A = g.area
+    cx, cz = (g.centroid.x, g.centroid.y) if A else (HALF * 2, 0)
     if A < 14 or abs(cx) > HALF or abs(cz) > HALF:
         continue
+    p = list(g.exterior.coords)[:-1]
     kind = BK.get(t.get('building'))
     if t.get('amenity') == 'place_of_worship':
         kind = 'cami'
@@ -471,75 +475,24 @@ for e in load('b??', 'x_bld_*'):
                 kind = {'avm': 'ticari'}.get(cat, cat)
     if kind != 'cami' and any(inside(p, *m) for m in mosque_grid.near(cx, cz, 60)):
         kind = 'cami'
-    lv = 0
-    try:
-        lv = int(float(t.get('building:levels', '0').split(',')[0].split(';')[0]))
-    except ValueError:
-        pass
-    if not lv and 'height' in t:
-        try:
-            lv = max(1, round(float(t['height'].replace('m', '').strip()) / 3.1))
-        except ValueError:
-            pass
-    b = dict(id=e['id'], poly=p, A=A, x=cx, z=cz, kind=kind, lv=min(40, lv), name=t.get('name', '').strip(),
-             street=t.get('addr:street', '').strip(), no=t.get('addr:housenumber', '').strip())
-    if lv and kind in (None, 'apartman'):
-        tagged.put(cx, cz, cx, cz, b)
-    bld.append(b)
+    shape = t.get('roof:shape', '')
+    tile = e['red'] > .17 and shape != 'flat'
+    lv, known = e['floors'], e['known']
+    if kind is None:
+        kind = ('kulube' if A < 34 else 'ev' if A < 92 and lv < 4 else
+                'ticari' if A > 1500 and not (tile and lv > 3) or A > 700 and not tile and lv < 4 else 'apartman')
+    if not known:
+        # what a kind of building never is, whatever the measurement says: no
+        # school goes up past five floors, no detached house past three
+        lv = {'kulube': 1, 'cami': 2 if A < 400 else 3}.get(kind, min({'sanayi': 3, 'okul': 5, 'ev': 3}.get(kind, 99), lv))
+    bld.append(dict(id=e['id'], src=e['src'], g=g, A=A, x=cx, z=cz, kind=kind, lv=lv, known=known, tile=tile,
+                    pitch=tile or shape in ('gabled', 'hipped', 'pyramidal', 'half-hipped', 'side_hipped'), rgb=e['roof'],
+                    name=t.get('name', '').strip(), street=t.get('addr:street', '').strip(), no=t.get('addr:housenumber', '').strip()))
 print('  ', len(bld), 'bina', Counter(b['kind'] for b in bld).most_common())
-
-for b in bld:
-    A, r, k = b['A'], frac(b['id']), b['kind']
-    if k is None:
-        k = 'kulube' if A < 34 else 'ev' if A < 92 else 'apartman' if A < 1500 else 'ticari'
-        b['kind'] = k
-    if b['lv']:
-        continue
-    if k == 'kulube':
-        n = 1
-    elif k == 'ev':
-        n = 1 + (r > .3) + (r > .85)
-    elif k == 'apartman':
-        n = 3 if A < 120 else 4 if A < 190 else 5 if A < 480 else 6
-        n += -1 if r < .22 else 1 if r > .74 else 0
-        near = [q['lv'] for q in tagged.near(b['x'], b['z'], 220) if math.hypot(q['x'] - b['x'], q['z'] - b['z']) < 220]
-        if len(near) >= 3:
-            n = round(n * .55 + sorted(near)[len(near) // 2] * .45)
-        n = max(2, n)
-    elif k == 'ticari':
-        n = 1 if A < 80 else 2 if A < 400 else 3
-    elif k == 'okul':
-        n = 1 if A < 120 else 3 + (r > .5)
-    elif k == 'hastane':
-        n = 2 if A < 300 else 5 if A < 6000 else 8
-    elif k == 'cami':
-        n = 2
-    elif k == 'sanayi':
-        n = 2
-    else:
-        n = 1 if A < 100 else 3
-    b['lv'] = n
-
-rects = []
-for b in bld:
-    parts = to_rects(b['poly'])
-    for i, (x, z, hu, hv, a) in enumerate(parts):
-        rects.append(dict(b=b, x=x, z=z, hu=hu, hv=hv, a=a, first=i == 0))
-print('  ', len(rects), 'dikdortgen')
 
 # --------------------------------------------- how wide each street can be
 print('yol genislikleri')
-bgrid = Grid(50)
-for r in rects:
-    R = math.hypot(r['hu'], r['hv'])
-    r['c'], r['s'] = math.cos(r['a']), math.sin(r['a'])
-    bgrid.put(r['x'] - R, r['z'] - R, r['x'] + R, r['z'] + R, r)
-
-
-def rect_dist(r, x, z):
-    dx, dz = x - r['x'], z - r['z']
-    u, v = dx * r['c'] + dz * r['s'], -dx * r['s'] + dz * r['c']
-    return math.hypot(max(0.0, abs(u) - r['hu']), max(0.0, abs(v) - r['hv']))
+btree = STRtree([b['g'] for b in bld])
 
 
 def walk(p, step):
@@ -576,12 +529,13 @@ for w in ways:
     hw = full / 2
     free, side = [], []
     if not w['tunnel']:
-        for x, z, dx, dz in walk(w['p'], 9):
-            d = 30.0
-            if not w['bridge']:
-                for r in bgrid.near(x, z, 14):
-                    d = min(d, rect_dist(r, x, z))
-            free.append(d)
+        spots = list(walk(w['p'], 9))
+        free = [30.0] * len(spots)
+        if spots and not w['bridge']:
+            (at, _), d = btree.query_nearest(points([q[:2] for q in spots]), max_distance=14, return_distance=True, all_matches=False)
+            for i, v in zip(at, d):
+                free[i] = min(free[i], v)
+        for x, z, dx, dz in spots:
             e = 60.0
             for a, b, o in sgrid.near(x, z, 14):
                 if o is w or o['layer'] != w['layer']:
@@ -602,96 +556,132 @@ for w in ways:
     w['hw'] = max(FLOOR_HW[w['kind']], hw)
 print('  ', 'ortalama', round(sum(w['hw'] for w in ways) * 2 / len(ways), 2), 'm')
 
-# trim the footprints that still stand in a carriageway
+# cut off whatever still stands in a carriageway
+solid = [w for w in ways if not w['tunnel'] and not w['bridge']]
+strips = [LineString(w['p']).buffer(w['hw'] + .5, quad_segs=3) for w in solid]
+strip_tree = STRtree(strips)
 trimmed = dropped = 0
 keep = []
-for r in rects:
-    R = math.hypot(r['hu'], r['hv'])
-    segs = [(a, b, w['hw'] + .5) for a, b, w in sgrid.near(r['x'], r['z'], R + 10) if not w['tunnel'] and not w['bridge']]
-    A0 = r['hu'] * r['hv']
-    ok = not segs
-    for it in range(60):
-        worst, push = 0.0, None
-        for a, b, need in segs:
-            # deepest point of the segment, in the building's own frame
-            L = math.hypot(b[0] - a[0], b[1] - a[1])
-            n = max(1, int(L / 1.5))
-            for k in range(n + 1):
-                x, z = a[0] + (b[0] - a[0]) * k / n - r['x'], a[1] + (b[1] - a[1]) * k / n - r['z']
-                u, v = x * r['c'] + z * r['s'], -x * r['s'] + z * r['c']
-                du, dv = abs(u) - r['hu'], abs(v) - r['hv']
-                d = math.hypot(max(0, du), max(0, dv))
-                if d < need and need - d > worst + 1e-3:
-                    worst, push = need - d, (u, v, du, dv)
-        if not push or worst < .05:
-            ok = True
-            break
-        u, v, du, dv = push
-        s = min(1.5, max(.25, worst))
-        if du >= dv:
-            r['hu'] -= s / 2
-            k = -math.copysign(s / 2, u)
-            r['x'] += k * r['c']
-            r['z'] += k * r['s']
-        else:
-            r['hv'] -= s / 2
-            k = -math.copysign(s / 2, v)
-            r['x'] -= k * r['s']
-            r['z'] += k * r['c']
-        if min(r['hu'], r['hv']) < 1.6 or r['hu'] * r['hv'] < A0 * .3:
-            break
-    if ok:
-        trimmed += r['hu'] * r['hv'] < A0 * .999
-        keep.append(r)
-    else:
+for b in bld:
+    g = b['g']
+    hits = [strips[i] for i in strip_tree.query(g, predicate='intersects')]
+    if hits:
+        g = max(polygons(g.difference(unary_union(hits))), key=lambda q: q.area, default=Polygon())
+        trimmed += 1
+    if g.area < max(14, b['A'] * .35) or g.buffer(-1.1).is_empty:
         dropped += 1
-rects = keep
-print('  ', trimmed, 'bina kirpildi,', dropped, 'dusuruldu,', len(rects), 'kaldi')
+        trimmed -= bool(hits)
+        continue
+    # corners closer together than a hand is wide are the tracer's, not the builder's
+    g = max(polygons(g.simplify(.22)), key=lambda q: q.area)
+    hull = g.convex_hull
+    b['convex'] = g.area > hull.area * .988
+    b['g'] = orient(hull if b['convex'] else g, -1.0)
+    keep.append(b)
+bld = keep
+print('  ', trimmed, 'bina kirpildi,', dropped, 'dusuruldu,', len(bld), 'kaldi')
+
+# Each footprint in its own turned frame. The game's local axes are
+# +X = (cos, -sin) and +Z = (sin, cos) of the yaw, a corner list runs so that
+# the outside is on its left, and a plain rectangle starts at (-w, +d).
+for b in bld:
+    p = list(b['g'].exterior.coords)[:-1]
+    b['yaw'] = round(math.degrees((-dominant_angle(p)) % (math.pi / 2)) * 2) % 180
+    c, s_ = math.cos(b['yaw'] * math.pi / 360), math.sin(b['yaw'] * math.pi / 360)
+    loc = [(x * c - z * s_, x * s_ + z * c) for x, z in p]
+    u0, u1, v0, v1 = min(q[0] for q in loc), max(q[0] for q in loc), min(q[1] for q in loc), max(q[1] for q in loc)
+    cu, cv = (u0 + u1) / 2, (v0 + v1) / 2
+    b['x'], b['z'] = round((cu * c + cv * s_) * Q) / Q, round((-cu * s_ + cv * c) * Q) / Q
+    b['w'], b['d'] = round((u1 - u0) / 2 * Q) / Q, round((v1 - v0) / 2 * Q) / Q
+    box = [(-b['w'], b['d']), (b['w'], b['d']), (b['w'], -b['d']), (-b['w'], -b['d'])]
+    loc = [(u - cu, v - cv) for u, v in loc]
+    off = max(min(math.hypot(u - q[0], v - q[1]) for q in box) for u, v in loc)
+    b['boxes'] = []
+    if len(loc) == 4 and off < max(.35, .02 * max(b['w'], b['d'])):
+        b['form'], ring = 0, box
+    else:
+        b['form'] = 1 if b['convex'] else 2
+        ring = loc
+        if b['form'] == 2:
+            b['boxes'] = fill(loc)
+    b['ring'] = [(round((b['x'] + u * c + v * s_) * Q) / Q, round((b['z'] - u * s_ + v * c) * Q) / Q) for u, v in ring]
+print('  ', Counter(b['form'] for b in bld), '(dikdortgen, disbukey, girintili)', sum(len(b['ring']) for b in bld), 'kose',
+      sum(len(b['boxes']) for b in bld), 'parca')
+
+
+def plain(s):
+    """A street name the way everybody would type it."""
+    s = s.replace('İ', 'i').replace('I', 'ı').lower()
+    for a, b in (('caddesi', 'cd'), ('cadde', 'cd'), ('cad.', 'cd'), ('cd.', 'cd'), ('sokağı', 'sk'), ('sokak', 'sk'), ('sok.', 'sk'), ('sk.', 'sk'), ('bulvarı', 'blv')):
+        s = s.replace(a, b)
+    return ''.join(ch for ch in s if ch.isalnum())
+
 
 # which wall faces the street, and whether there are shops at its foot
 BUSY = {'primary', 'secondary', 'tertiary'}
-for r in rects:
-    best, bx, bz, bw = 60.0, 0, 0, None
-    R = math.hypot(r['hu'], r['hv'])
-    for a, b, w in sgrid.near(r['x'], r['z'], R + 30):
+for w in ways:
+    w['plain'] = plain(w['name'])
+own = 0
+for b in bld:
+    R = math.hypot(b['w'], b['d'])
+    g, street = b['g'], plain(b['street'])
+    best, spot, bw = 60.0, None, None
+    for p0, p1, w in sgrid.near(b['x'], b['z'], R + 30):
         if w['tunnel'] or w['kind'] in ('trunk', 'link'):
             continue
-        vx, vz = b[0] - a[0], b[1] - a[1]
+        vx, vz = p1[0] - p0[0], p1[1] - p0[1]
         L2 = vx * vx + vz * vz
-        t = max(0.0, min(1.0, ((r['x'] - a[0]) * vx + (r['z'] - a[1]) * vz) / L2)) if L2 > 1e-9 else 0
-        px, pz = a[0] + vx * t, a[1] + vz * t
-        d = rect_dist(r, px, pz) - w['hw'] - (2 if w['kind'] in BUSY else 0)
+        t = max(0.0, min(1.0, ((b['x'] - p0[0]) * vx + (b['z'] - p0[1]) * vz) / L2)) if L2 > 1e-9 else 0
+        px, pz = p0[0] + vx * t, p0[1] + vz * t
+        if math.hypot(px - b['x'], pz - b['z']) - R > best + 25:
+            continue
+        d = distance(g, Point(px, pz)) - w['hw'] - (2 if w['kind'] in BUSY else 0) - (25 if street and w['plain'] == street else 0)
         if d < best:
-            best, bx, bz, bw = d, px - r['x'], pz - r['z'], w
-    # game frame: local +X = (cos, -sin), local +Z = (sin, cos) of the yaw.
-    # yaw is -angle; fold it into a quarter turn, swapping the sides
-    u, v = bx * r['c'] + bz * r['s'], -bx * r['s'] + bz * r['c']
-    if bw is None:
-        face = 0
-    elif abs(u) - r['hu'] > abs(v) - r['hv']:
-        face = 2 if u > 0 else 3
-    else:
-        face = 0 if v > 0 else 1
-    r['face'], r['busy'] = face, bool(bw) and bw['kind'] in BUSY and best < 12
-    k = r['b']['kind']
-    shop = k in ('apartman', 'ticari') and r['b']['lv'] >= 2 and (
-        r['busy'] and frac(r['b']['id'] ^ 0x5bd1) < .82
-        or any(rect_dist(r, *p) < 5 for p in shop_grid.near(r['x'], r['z'], R + 6)))
-    r['shops'] = shop
-    yaw = -r['a']
-    q = math.floor(yaw / (math.pi / 2))
-    yaw -= q * math.pi / 2
-    hx, hz = r['hu'], r['hv']
-    # each quarter turn taken off the yaw rotates the local axes the other way
-    for _ in range(q % 4):
-        hx, hz = hz, hx
-        face = {2: 1, 1: 3, 3: 0, 0: 2}[face]
-    deg = round(math.degrees(yaw) * 2)
-    if deg == 180:
-        deg = 0
-        hx, hz = hz, hx
-        face = {2: 1, 1: 3, 3: 0, 0: 2}[face]
-    r.update(yaw=deg, hx=hx, hz=hz, face=face)
+            best, spot, bw = d, (px, pz), w
+    own += bool(street) and bw is not None and bw['plain'] == street
+    ring = b['ring']
+    sides = []
+    for i, p0 in enumerate(ring):
+        p1 = ring[(i + 1) % len(ring)]
+        L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if L < 1e-6:
+            continue
+        ax, az = (p1[0] - p0[0]) / L, (p1[1] - p0[1]) / L
+        if spot is None:
+            sides.append((-L, i))
+            continue
+        out = (spot[0] - p0[0]) * -az + (spot[1] - p0[1]) * ax
+        t = max(0.0, min(L, (spot[0] - p0[0]) * ax + (spot[1] - p0[1]) * az))
+        away = math.hypot(p0[0] + ax * t - spot[0], p0[1] + az * t - spot[1])
+        # square on to the road beats round the corner, a real wall beats a stub
+        sides.append((away - .6 * out / max(away, .5) + (3 if L < 2.6 else 0) + (40 if out <= 0 else 0) - min(L, 14) * .06, i))
+    b['face'] = min(sides)[1]
+    b['busy'] = bw is not None and bw['kind'] in BUSY and best < 12
+    b['shops'] = b['kind'] in ('apartman', 'ticari') and b['lv'] >= 2 and (
+        b['busy'] and frac(b['id'] ^ 0x5bd1) < .82 or any(distance(g, Point(p)) < 5 for p in shop_grid.near(b['x'], b['z'], R + 6)))
+print('  ', own, 'bina adresindeki sokaga bakiyor')
+
+# roof colours, boiled down to a palette: tiles first, then everything else
+rgb = np.array([b['rgb'] for b in bld])
+tile = np.array([b['tile'] for b in bld])
+# what the satellite sees through ten metres of blur is paler and darker than a
+# tile in the hand: bring the middle of the road to a terracotta and keep the spread
+lin = lambda h: np.array([(int(h[i:i + 2], 16) / 255) ** 2.2 for i in (0, 2, 4)])
+rgb = np.where(tile[:, None], rgb * lin('cf8f72') / np.median(rgb[tile], 0), rgb * 3.0)
+rgb = np.clip(rgb, .02, .95) ** (1 / 2.2) * 255
+TILES, OTHERS = 24, 40
+palette = []
+for mask, k in ((tile, TILES), (~tile, OTHERS)):
+    v = rgb[mask]
+    mid = v[np.linspace(0, len(v) - 1, k).astype(int)[np.argsort(np.linspace(0, 1, k))]]
+    for _ in range(25):
+        near = ((v[:, None] - mid[None]) ** 2).sum(2).argmin(1)
+        mid = np.array([v[near == i].mean(0) if (near == i).any() else mid[i] for i in range(k)])
+    near = ((v[:, None] - mid[None]) ** 2).sum(2).argmin(1)
+    for i, q in zip(np.nonzero(mask)[0], near):
+        bld[i]['roof'] = len(palette) + int(q)
+    palette += [int(round(m[0])) << 16 | int(round(m[1])) << 8 | int(round(m[2])) for m in mid]
+print('   catilar: %', round(100 * tile.mean()), 'kiremit;', ' '.join('%06x' % v for v in palette[:4]), '...', ' '.join('%06x' % v for v in palette[TILES:TILES + 6]))
 
 
 # ------------------------------------------------------------- elevation
@@ -1116,38 +1106,58 @@ for w in ways:
         o.b += bytes(int(d) for d in w['dk'])
 
 
-def tile_key(r):
-    fx_, fz_ = int((r['x'] + 6000) // FAR_TILE), int((r['z'] + 6000) // FAR_TILE)
-    nx_, nz_ = int((r['x'] + 6000) // NEAR_TILE), int((r['z'] + 6000) // NEAR_TILE)
-    return fz_, fx_, nz_, nx_, r['b']['id'], not r['first']
+def tile_key(b):
+    fx_, fz_ = int((b['x'] + 6000) // FAR_TILE), int((b['z'] + 6000) // FAR_TILE)
+    nx_, nz_ = int((b['x'] + 6000) // NEAR_TILE), int((b['z'] + 6000) // NEAR_TILE)
+    return fz_, fx_, nz_, nx_, b['z'] // 25, b['x']
 
 
-rects.sort(key=tile_key)
-N = len(rects)
-cols = defaultdict(bytearray)
-for r in rects:
-    for c, v in (('x', round((r['x'] + 6000) * Q)), ('z', round((r['z'] + 6000) * Q))):
-        cols[c + '2'].append(v >> 16)
-        cols[c + '1'].append(v >> 8 & 255)
-        cols[c + '0'].append(v & 255)
-    for c, v in (('w', round(r['hx'] * Q)), ('d', round(r['hz'] * Q))):
-        cols[c + '1'].append(v >> 8)
-        cols[c + '0'].append(v & 255)
-    cols['r'].append(r['yaw'])
-    cols['f'].append(r['b']['lv'])
-    cols['k'].append(KINDS.index(r['b']['kind']) | r['face'] << 4 | r['shops'] << 6 | r['first'] << 7)
+bld.sort(key=tile_key)
 o = section('bld')
-o.u(N)
-for c in ('x2', 'x1', 'x0', 'z2', 'z1', 'z0', 'w1', 'w0', 'd1', 'd0', 'r', 'f', 'k'):
-    o.b += cols[c]
-named = [(i, r['b']) for i, r in enumerate(rects) if r['first'] and r['b']['name']]
+o.u(len(bld))
+for b in bld:
+    o.b.append(KINDS.index(b['kind']) | b['form'] << 4 | b['shops'] << 6 | b['known'] << 7)
+for b in bld:
+    o.b.append(b['roof'] | b['pitch'] << 6)
+for b in bld:
+    o.b.append(min(255, b['lv']))
+for b in bld:
+    o.b.append(b['yaw'])
+for b in bld:
+    o.u(b['face'])
+lx = lz = 0
+for b in bld:
+    x, z = round(b['x'] * Q), round(b['z'] * Q)
+    o.s(x - lx)
+    o.s(z - lz)
+    lx, lz = x, z
+    o.u(round(b['w'] * Q))
+    o.u(round(b['d'] * Q))
+o = section('ring')
+for b in bld:
+    if not b['form']:
+        continue
+    px, pz = round(b['x'] * Q), round(b['z'] * Q)
+    o.u(len(b['ring']))
+    for x, z in b['ring']:
+        x, z = round(x * Q), round(z * Q)
+        o.s(x - px)
+        o.s(z - pz)
+        px, pz = x, z
+    if b['form'] == 2:
+        o.u(len(b['boxes']))
+        for q in b['boxes']:
+            for v in q:
+                o.s(round(v * 5))
+o = section('door')
+named = [(i, b) for i, b in enumerate(bld) if b['name']]
 o.u(len(named))
 last = 0
 for i, b in named:
     o.u(i - last)
     o.u(sid(b['name']))
     last = i
-addr = [(i, r['b']) for i, r in enumerate(rects) if r['first'] and r['b']['no'] and len(r['b']['no']) < 9]
+addr = [(i, b) for i, b in enumerate(bld) if b['no'] and len(b['no']) < 9]
 o.u(len(addr))
 last = 0
 for i, b in addr:
@@ -1224,7 +1234,7 @@ o.b += '\n'.join(s.replace('\n', ' ') for s in strings).encode('utf-8')
 
 head = json.dumps(dict(
     lat0=LAT0, lon0=LON0, kx=round(KX, 4), kz=KZ, half=HALF, datum=datum,
-    dem=dict(n=n, step=DEM_STEP, half=DEM_HALF), types=TYPES, kinds=KINDS, greens=GREEN, pois=PC,
+    dem=dict(n=n, step=DEM_STEP, half=DEM_HALF), types=TYPES, kinds=KINDS, greens=GREEN, pois=PC, roofs=palette, tiles=TILES,
     sections=[[k_, len(v.b)] for k_, v in sect.items()],
 ), separators=(',', ':'))
 raw = b''.join(bytes(v.b) for v in sect.values())
@@ -1234,7 +1244,8 @@ for k_, v in sect.items():
 text = base64.b64encode(packed).decode()
 with open(OUT, 'w', encoding='utf-8') as f:
     f.write('// Generated by scripts/build-world.py — do not edit.\n')
-    f.write('// Map data (c) OpenStreetMap contributors, ODbL 1.0. Elevation: Terrain Tiles (SRTM and others).\n')
+    f.write('// Map data (c) OpenStreetMap contributors and Microsoft, ODbL 1.0. Elevation: Terrain Tiles (SRTM and others).\n')
+    f.write('// Storeys: 3D-GloBFP and GHS-BUILT-H, CC BY 4.0. Roofs: contains modified Copernicus Sentinel data 2025-2026.\n')
     f.write('export const HEAD = ' + head + ';\n')
     f.write("export const DATA = '" + text + "';\n")
 print('yazildi:', OUT, round(os.path.getsize(OUT) / 1024), 'KB,', len(strings), 'metin')

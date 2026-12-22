@@ -457,6 +457,34 @@ export function skinTexture(i) {
   return tex;
 }
 
+/** One skin as a small picture on plaster of a given colour, for the drawing board. */
+const painted = new Map();
+export function paintedSkin(i, tint) {
+  const id = `${i}/${tint}`;
+  if (painted.has(id)) return painted.get(id);
+  if (painted.size > 60) painted.clear();
+  const S = 256;
+  const step = px / S;
+  const from = stack.image.data;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(S, S);
+  const T = [(tint >> 16) & 255, (tint >> 8) & 255, tint & 255];
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const k = (i * px * px + Math.floor((S - 1 - y) * step) * px + Math.floor(x * step)) * 4;
+      const o = (y * S + x) * 4;
+      const a = from[k + 3];
+      for (let q = 0; q < 3; q++) out.data[o + q] = a > 210 ? 46 + q * 9 : a < 66 ? (from[k + q] * T[q]) / 255 : from[k + q];
+      out.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  painted.set(id, c);
+  return c;
+}
+
 /** How dark it is, 0–1: lights the windows of the whole city at once. */
 export function setCityNight(v) { uNight.value = v; }
 

@@ -8,6 +8,49 @@
 const CELL = 28;
 const key = (ix, iz) => (ix + 1024) * 2048 + iz + 1024;
 
+const _near = { d: 0, x: 0, z: 0, ox: 0, oz: 0, inside: false };
+/** The nearest spot on an outline, which way that wall looks, and whether we are inside. */
+function nearWall(R, x, z) {
+  let best = Infinity;
+  let odd = false;
+  const n = R.length;
+  for (let q = 0, p = n - 2; q < n; p = q, q += 2) {
+    const ax = R[p]; const az = R[p + 1];
+    const ex = R[q] - ax; const ez = R[q + 1] - az;
+    if ((az > z) !== (R[q + 1] > z) && x < (ex * (z - az)) / ez + ax) odd = !odd;
+    const l2 = ex * ex + ez * ez || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / l2));
+    const wx = ax + ex * t; const wz = az + ez * t;
+    const d = Math.hypot(x - wx, z - wz);
+    if (d < best) {
+      best = d;
+      const l = Math.sqrt(l2);
+      _near.x = wx; _near.z = wz; _near.ox = -ez / l; _near.oz = ex / l;
+    }
+  }
+  _near.d = best;
+  _near.inside = odd;
+  return _near;
+}
+
+/** Does an outline touch a turned box? */
+function ringMeetsBox(R, cx, cz, hx, hz, c, s) {
+  if (nearWall(R, cx, cz).inside) return true;
+  for (let q = 0, p = R.length - 2; q < R.length; p = q, q += 2) {
+    // each wall, cut down to what is inside the box
+    let t0 = 0; let t1 = 1;
+    const x0 = (R[p] - cx) * c - (R[p + 1] - cz) * s; const z0 = (R[p] - cx) * s + (R[p + 1] - cz) * c;
+    const dx = (R[q] - R[p]) * c - (R[q + 1] - R[p + 1]) * s; const dz = (R[q] - R[p]) * s + (R[q + 1] - R[p + 1]) * c;
+    for (const [o, d, h] of [[x0, dx, hx], [z0, dz, hz]]) {
+      if (Math.abs(d) < 1e-9) { if (Math.abs(o) > h) t1 = -1; continue; }
+      const a = (-h - o) / d; const b = (h - o) / d;
+      t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b));
+    }
+    if (t0 <= t1) return true;
+  }
+  return false;
+}
+
 export class ColliderGrid {
   constructor() {
     this.cells = new Map();
@@ -25,15 +68,17 @@ export class ColliderGrid {
    * @param {number} cx @param {number} cz @param {number} hx half-size along local X
    * @param {number} hz half-size along local Z
    * @param {number} rot yaw in radians, turning the way `rotation.y` does
+   * @param {number[]|null} ring its real outline, `x z x z …` in the world with
+   *   the outside on the left, when the box is only what goes round it
    */
-  add(cx, cz, hx, hz, rot = 0, solid = true) {
+  add(cx, cz, hx, hz, rot = 0, solid = true, ring = null) {
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const box = {
       cx, cz, hx, hz, cos, sin,
       ex: Math.abs(hx * cos) + Math.abs(hz * sin),
       ez: Math.abs(hx * sin) + Math.abs(hz * cos),
-      solid
+      solid, ring
     };
     this._cells(box, (k) => {
       const arr = this.cells.get(k);
@@ -96,7 +141,25 @@ export class ColliderGrid {
           let nlz = 0;
           let depth = 0;
 
-          if (ex < 0 && ez < 0 && b.shell !== undefined) {
+          if (b.ring) {
+            const w = nearWall(b.ring, px, pz);
+            const keep = b.shell + radius;
+            let ox = w.ox;
+            let oz = w.oz;
+            if (w.inside && b.shell !== undefined) {
+              if (w.d > keep) continue;
+              ox = -ox; oz = -oz;
+              depth = keep - w.d;
+            } else if (w.inside) depth = w.d + radius;
+            else {
+              if (w.d >= radius || w.d < 1e-6) continue;
+              ox = (px - w.x) / w.d; oz = (pz - w.z) / w.d;
+              depth = radius - w.d;
+            }
+            // the rest of the way is worked out in the box's own axes
+            nlx = ox * b.cos - oz * b.sin;
+            nlz = ox * b.sin + oz * b.cos;
+          } else if (ex < 0 && ez < 0 && b.shell !== undefined) {
             /**
              * A building with a hole in it is a shell, not a block.
              *
@@ -186,6 +249,7 @@ export class ColliderGrid {
           if (Math.abs(dx * s + dz * c) > hz + b.hx * cs + b.hz * cc) continue;
           if (Math.abs(dx * b.cos - dz * b.sin) > b.hx + hx * cc + hz * cs) continue;
           if (Math.abs(dx * b.sin + dz * b.cos) > b.hz + hx * cs + hz * cc) continue;
+          if (b.ring && !ringMeetsBox(b.ring, cx, cz, hx, hz, c, s)) continue;
           return true;
         }
       }

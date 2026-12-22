@@ -228,40 +228,17 @@ export function buildBlock(item) {
   let nv = 0;
   let ni = 0;
   reserve(4096);
-  const cs = Math.cos(item.rot ?? 0);
-  const sn = Math.sin(item.rot ?? 0);
-  const ox = item.x;
   const oy = item.y;
-  const oz = item.z;
-  const hw = d.hw;
-  const hd = d.hd;
 
-  // Per face: where u=0,o=0 sits in local x/z, and which way u and o run.
-  // Local point = base + u*along + o*out; world = rotate(local) + origin.
-  const FB = [[-hw, hd], [hw, -hd], [hw, hd], [-hw, -hd]];
-  const FA = [[1, 0], [-1, 0], [0, -1], [0, 1]];
-  const FO = [[0, 1], [0, -1], [1, 0], [-1, 0]];
-
-  let f = 0;
-  let bx = 0; let bz = 0; let ax = 0; let az = 0; let qx = 0; let qz = 0;
-  // world-space along/out/up of the current face
+  // the current wall: where it starts, and which way it runs and looks
+  let bx = 0; let bz = 0;
   let wax = 0; let waz = 0; let wox = 0; let woz = 0;
-  const setFace = (k) => {
-    f = k;
-    bx = FB[k][0]; bz = FB[k][1];
-    ax = FA[k][0]; az = FA[k][1];
-    qx = FO[k][0]; qz = FO[k][1];
-    wax = ax * cs + az * sn; waz = -ax * sn + az * cs;
-    wox = qx * cs + qz * sn; woz = -qx * sn + qz * cs;
-  };
 
   const vert = (u, y, o, nx, ny, nz, rgb) => {
-    const lx = bx + u * ax + o * qx;
-    const lz = bz + u * az + o * qz;
     const k = nv * 3;
-    P[k] = ox + lx * cs + lz * sn;
+    P[k] = bx + u * wax + o * wox;
     P[k + 1] = oy + y;
-    P[k + 2] = oz - lx * sn + lz * cs;
+    P[k + 2] = bz + u * waz + o * woz;
     NR[k] = nx; NR[k + 1] = ny; NR[k + 2] = nz;
     CO[k] = rgb[0]; CO[k + 1] = rgb[1]; CO[k + 2] = rgb[2];
     nv++;
@@ -314,10 +291,11 @@ export function buildBlock(item) {
     }
   };
 
-  for (let face = 0; face < 4; face++) {
-    if (d.blind[face]) continue;            // party wall, or built up against
-    setFace(face);
-    const span = f < 2 ? hw * 2 : hd * 2;
+  for (const F of d.faces) {
+    if (F.how !== 'open') continue;         // party wall, or built up against
+    const { f, span } = F;
+    bx = F.x; bz = F.z;
+    wax = F.ax; waz = F.az; wox = F.ox; woz = F.oz;
 
     // Stretches of this wall that are brick now, and how high that goes.
     const struck = item.walls?.find((w) => w.face === f);

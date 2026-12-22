@@ -73,14 +73,12 @@ export class AddressBook {
    */
   find(text, max = 24) {
     if (!this.items) this._read();
-    let q = words(text);
+    const q = words(text);
     if (!q.length) return [];
-    // "Yavuz Sokak 14", "Yavuz Sokak no 14/3": the number is a door, not a name
-    let door = null;
-    const no = q.indexOf('no');
-    if (no > 0 && q[no + 1]) { door = q[no + 1]; q = q.slice(0, no); } else if (q.length > 1 && /^\d+[a-z]?$/.test(q[q.length - 1])) {
-      door = q[q.length - 1];
-    }
+    // "Yavuz Sokak 14", "Yavuz Sokak no 14/3", "599. Sokak 14-16": what is
+    // written last is a door, unless a street goes by that number
+    const tail = /^(.*\D[ .:]+)(\d+[a-z]?)((?:\s*[-/]\s*[0-9a-z]{1,4})*)\s*$/.exec(fold(text));
+    const street = tail ? words(tail[1]).filter((w) => w !== 'no') : [];
     const run = (qs) => {
       const out = [];
       for (const it of this.items) {
@@ -101,20 +99,22 @@ export class AddressBook {
       }
       return out.sort((a, b) => b[0] - a[0]).slice(0, max).map((o) => o[1]);
     };
-    let found = run(q);
-    if (door && !found.length) {
-      q = q[q.length - 1] === door ? q.slice(0, -1) : q;
-      found = run(q);
-    } else if (door && q[q.length - 1] !== door) { /* "no 14": name already without it */ } else door = found.length ? null : door;
-    if (!door) return found;
-
-    return found.map((it) => {
-      if (it.kind !== 'sokak') return it;
+    const whole = run(q.filter((w) => w !== 'no'));
+    if (!street.length) return whole;
+    const door = tail[2];
+    const full = tail[2] + tail[3].replace(/\s/g, '');
+    const digits = (t) => /^\d*/.exec(t)[0];
+    const doors = [];
+    const without = [];
+    for (const it of run(street)) {
+      if (it.kind !== 'sokak') continue;
       const list = (this.doors.get(it.text) || []).filter((d) => !it.area || d.area === it.area);
-      const hit = list.find((d) => fold(d.no) === door) || list.find((d) => fold(d.no).replace(/\D.*/, '') === door);
-      if (hit) return { ...it, x: hit.x, z: hit.z, door: hit.no, exact: true };
-      return { ...it, note: list.length ? `${door} numara haritada yok` : 'bu sokakta kapı numarası kayıtlı değil' };
-    }).sort((a, b) => (b.exact ? 1 : 0) - (a.exact ? 1 : 0));
+      const hit = list.find((d) => fold(d.no) === full) || list.find((d) => fold(d.no) === door) || list.find((d) => digits(d.no) === digits(door));
+      if (hit) doors.push({ ...it, x: hit.x, z: hit.z, door: hit.no, exact: true });
+      else without.push({ ...it, note: list.length ? `${full} numara haritada yok` : 'bu sokakta kapı numarası kayıtlı değil' });
+    }
+    const named = whole.filter((it) => it.w.includes(door));
+    return [...doors, ...named, ...(named.length ? [] : without), ...whole.filter((it) => !named.includes(it))].slice(0, max);
   }
 
   /** What a point on the map is called. */

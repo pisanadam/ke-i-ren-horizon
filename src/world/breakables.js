@@ -168,10 +168,9 @@ export class Breakables {
     // a knock relayed from another player is applied whatever the timing
     if (!force && item._chipAt && now - item._chipAt < 450) return false;
     item._chipAt = now;
-    const { face, t } = this._locate(item, blow);
-    const wall = item.walls.find((w) => w.face === face);
+    const { wall, t } = this._locate(item, blow);
     if (!wall) return false;
-    const span = face < 2 ? wall.hw * 2 : wall.hd * 2;
+    const { span } = wall;
     const k = Math.max(0, Math.min(1, ((blow?.speed ?? 0) - 9) / 13));
     const res = this.masonry.strike(item, wall, t * span, blow, {
       rx: 0.26 + k * 0.3, ry: 0.2 + k * 0.2, yc: 0.5
@@ -186,50 +185,33 @@ export class Breakables {
   /**
    * Which wall of a building was hit, and how far along it (0..1, in the
    * direction its texture runs), from where the car is and where it is going.
+   *
+   * It is whichever one the car is actually up against — not whichever one it
+   * is heading towards. Those are the same thing on the way in and opposite
+   * ones on the way out: standing inside a building pressed against the far
+   * wall, the direction of travel names the wall you came in through, and you
+   * would tear another hole in that one while the wall in front of you stayed
+   * shut.
    */
   _locate(item, blow) {
-    const yaw = item.rot ?? 0;
-    const cs = Math.cos(yaw);
-    const sn = Math.sin(yaw);
-    const vx = blow?.vx ?? 0;
-    const vz = blow?.vz ?? 0;
-    // direction of travel, and where the car is, in the building's own axes
-    const lx = vx * cs - vz * sn;
-    const lz = vx * sn + vz * cs;
-    const px = blow?.x ?? item.x;
-    const pz = blow?.z ?? item.z;
-    const ox = (px - item.x) * cs - (pz - item.z) * sn;
-    const oz = (px - item.x) * sn + (pz - item.z) * cs;
-
-    const hw = item.hw ?? 6;
-    const hd = item.hd ?? 6;
-
-    /**
-     * Which wall took it.
-     *
-     * Whichever one the car is actually up against — not whichever one it is
-     * heading towards. Those are the same thing on the way in and opposite
-     * ones on the way out: standing inside a building pressed against the far
-     * wall, the direction of travel names the wall you came in through, and
-     * you would tear another hole in that one while the wall in front of you
-     * stayed shut.
-     */
-    let face;
-    if (blow && blow.x !== undefined) {
-      const d = [Math.abs(hd - oz), Math.abs(oz + hd), Math.abs(hw - ox), Math.abs(ox + hw)];
-      face = d.indexOf(Math.min(...d));
-    } else {
-      // wallBox lays the faces down in this order; heading +Z hits the -Z wall
-      face = Math.abs(lz) > Math.abs(lx) ? (lz > 0 ? 1 : 0) : (lx > 0 ? 3 : 2);
+    const at = blow && blow.x !== undefined;
+    let wall = null;
+    let t = 0.5;
+    let best = at ? 3.5 : Infinity;
+    for (const w of item.walls) {
+      const { F, span } = w;
+      if (!at) {
+        // nothing to go by but the heading: the wall that looks at the car most
+        const d = (blow?.vx ?? 0) * F.ox + (blow?.vz ?? 0) * F.oz - span * 1e-3;
+        if (d < best) { best = d; wall = w; }
+        continue;
+      }
+      const u = (blow.x - F.x) * F.ax + (blow.z - F.z) * F.az;
+      const k = Math.max(0, Math.min(span, u));
+      const d = Math.hypot(F.x + F.ax * k - blow.x, F.z + F.az * k - blow.z);
+      if (d < best) { best = d; wall = w; t = k / span; }
     }
-    // how far along that wall the car went in, 0 at one end and 1 at the other
-    let t;
-    if (face === 0) t = (ox + hw) / (2 * hw);
-    else if (face === 1) t = (hw - ox) / (2 * hw);
-    else if (face === 2) t = (hd - oz) / (2 * hd);
-    else t = (oz + hd) / (2 * hd);
-    t = Math.max(0, Math.min(1, t));
-    return { face, t, cs, sn, hw, hd };
+    return { wall, t };
   }
 
   /**
@@ -240,9 +222,8 @@ export class Breakables {
    * being solid at that point, so what is left is a shell you can drive into.
    */
   _breach(item, blow) {
-    const { face, t, cs, sn, hw, hd } = this._locate(item, blow);
-    const wall = item.walls.find((w) => w.face === face && !w.exhausted);
-    if (!wall) return false;
+    const { wall, t } = this._locate(item, blow);
+    if (!wall || wall.exhausted) return false;
 
     // A car-wide bite out of the wall: the column it went in at plus its
     // neighbour, both rows of the reachable band. What is left of the wall
@@ -254,12 +235,12 @@ export class Breakables {
 
     // Brick by brick where there is room for it: what the bumper reaches is
     // knocked out, and the courses above come down until they arch.
-    const wallSpan = face < 2 ? wall.hw * 2 : wall.hd * 2;
+    const { F, span } = wall;
     const fast = Math.max(0, Math.min(1, ((blow?.speed ?? 0) - 22) / 18));
     // centred on the same columns the collider opens, so the gap you can see
     // is the gap you can drive through
-    const bricks = this.masonry?.strike(item, wall, (from + to + 1) / 2 / wall.cols * wallSpan, blow, {
-      rx: (to - from + 1) * wallSpan / wall.cols * 0.5 + 0.15,
+    const bricks = this.masonry?.strike(item, wall, (from + to + 1) / 2 / wall.cols * span, blow, {
+      rx: (to - from + 1) * span / wall.cols * 0.5 + 0.15,
       ry: 1.45 + fast * 0.9,
       yc: 0.5
     });
@@ -286,28 +267,18 @@ export class Breakables {
 
     // Where the hole is, in the world — the collider is told to let anything
     // through there, so the rest of the building still stops you.
-    const along = (from + to + 1) / wall.cols - 1;
-    let hx;
-    let hz;
-    if (face === 0) { hx = along * hw; hz = hd; }
-    else if (face === 1) { hx = -along * hw; hz = -hd; }
-    else if (face === 2) { hx = hw; hz = -along * hd; }
-    else { hx = -hw; hz = along * hd; }
-    const worldX = item.x + hx * cs + hz * sn;
-    const worldZ = item.z - hx * sn + hz * cs;
+    const u = ((from + to + 1) / 2 / wall.cols) * span;
+    const worldX = F.x + F.ax * u;
+    const worldZ = F.z + F.az * u;
+    const holeWidth = ((to - from + 1) * span) / wall.cols;
     if (item.box) {
       item.box.holes = item.box.holes || [];
-      const span = face < 2 ? hw * 2 : hd * 2;
-      const holeWidth = (to - from + 1) * span / wall.cols;
       item.box.holes.push({ x: worldX, z: worldZ, r: holeWidth * 0.52 + 0.9 });
       // and from now on the footprint is a shell with a room in it, so what
       // you drove into is somewhere you can drive around
       if (item.box.shell === undefined) item.box.shell = 0.8;
     }
-
-    const span = face < 2 ? hw * 2 : hd * 2;
-    const holeWidth = (to - from + 1) * span / wall.cols;
-    this._showBreach(item, face, along, holeWidth, wall.bandH ?? 4.4, !!bricks);
+    this._showBreach(item, wall, worldX, worldZ, holeWidth, !!bricks);
 
     const first = !item.gone;
     item.gone = true;
@@ -324,66 +295,43 @@ export class Breakables {
   }
 
   /** Adds concrete jambs, a lintel and a floor behind a new facade hole. */
-  _showBreach(item, face, along, width, height, bricks = false) {
+  _showBreach(item, wall, x, z, width, bricks = false) {
     if (!this.scene) return;
     if (!this._concrete) {
       this._concrete = new THREE.MeshStandardMaterial({ color: 0x77736c, roughness: 0.98 });
       this._inside = new THREE.MeshStandardMaterial({ color: 0x4b4945, roughness: 1, side: THREE.DoubleSide });
     }
+    // stands in the hole, looking out at the street
     const root = new THREE.Group();
-    root.position.set(item.x, item.y + (item.walls.find((w) => w.face === face)?.baseY ?? 0) + 0.025, item.z);
-    root.rotation.y = item.rot ?? 0;
+    root.position.set(x, item.y + (wall.baseY ?? 0) + 0.025, z);
+    root.rotation.y = Math.atan2(wall.F.ox, wall.F.oz);
     root.name = 'building-breach';
-    const hw = item.hw ?? 6;
-    const hd = item.hd ?? 6;
-    const depth = Math.min(3.6, (face < 2 ? hd : hw) * 0.62);
-    const centre = new THREE.Vector3();
-    const outward = new THREE.Vector3();
-    if (face === 0) { centre.set(along * hw, 0, hd); outward.set(0, 0, 1); }
-    else if (face === 1) { centre.set(-along * hw, 0, -hd); outward.set(0, 0, -1); }
-    else if (face === 2) { centre.set(hw, 0, -along * hd); outward.set(1, 0, 0); }
-    else { centre.set(-hw, 0, along * hd); outward.set(-1, 0, 0); }
-    const innerX = centre.x - outward.x * depth * 0.5;
-    const innerZ = centre.z - outward.z * depth * 0.5;
+    const height = wall.bandH ?? 4.4;
+    const depth = Math.min(3.6, Math.min(item.hw ?? 6, item.hd ?? 6) * 0.62);
 
-    const add = (w, h, d, x, y, z, mat = this._concrete) => {
+    const add = (w, h, d, px, py, pz, mat = this._concrete) => {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      mesh.position.set(x, y, z);
+      mesh.position.set(px, py, pz);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       root.add(mesh);
     };
+    this.scene.add(root);
+    (item.rooms ||= []).push(root);
     // In brick, the hole's edges are the bricks themselves: all it needs is
     // the floor of the room behind it.
-    if (bricks) {
-      if (face < 2) add(width, 0.12, depth, centre.x, 0.035, innerZ, this._inside);
-      else add(depth, 0.12, width, innerX, 0.035, centre.z, this._inside);
-      this.scene.add(root);
-      (item.rooms ||= []).push(root);
-      return;
-    }
+    add(width, 0.12, depth, 0, 0.035, -depth / 2, this._inside);
+    if (bricks) return;
     const edge = 0.18;
-    if (face < 2) {
-      add(edge, height, depth, centre.x - width * 0.5, height * 0.5, innerZ);
-      add(edge, height, depth, centre.x + width * 0.5, height * 0.5, innerZ);
-      add(width + edge * 2, edge, depth, centre.x, height - edge * 0.5, innerZ);
-      add(width, 0.12, depth, centre.x, 0.035, innerZ, this._inside);
-    } else {
-      add(depth, height, edge, innerX, height * 0.5, centre.z - width * 0.5);
-      add(depth, height, edge, innerX, height * 0.5, centre.z + width * 0.5);
-      add(depth, edge, width + edge * 2, innerX, height - edge * 0.5, centre.z);
-      add(depth, 0.12, width, innerX, 0.035, centre.z, this._inside);
-    }
+    add(edge, height, depth, -width * 0.5, height * 0.5, -depth / 2);
+    add(edge, height, depth, width * 0.5, height * 0.5, -depth / 2);
+    add(width + edge * 2, edge, depth, 0, height - edge * 0.5, -depth / 2);
     // Uneven masonry around the opening keeps the edge from looking laser-cut.
     for (let i = 0; i < 7; i++) {
       const side = i % 2 ? -1 : 1;
-      const y = 0.35 + (i / 7) * (height - 0.65);
       const size = 0.10 + Math.random() * 0.16;
-      if (face < 2) add(size, size * 1.6, 0.34, centre.x + side * width * 0.5, y, centre.z - outward.z * 0.12);
-      else add(0.34, size * 1.6, size, centre.x - outward.x * 0.12, y, centre.z + side * width * 0.5);
+      add(size, size * 1.6, 0.34, side * width * 0.5, 0.35 + (i / 7) * (height - 0.65), -0.12);
     }
-    this.scene.add(root);
-    (item.rooms ||= []).push(root);
   }
 
   /** Collapses a run of vertices onto one point, where nothing can see them. */

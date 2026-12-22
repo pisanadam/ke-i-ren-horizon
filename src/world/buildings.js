@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { BLD, KIND } from './cityData.js';
+import { BLD, KIND, ROOF_COLOURS, TILES, wallOf, buildingAt } from './cityData.js';
 import { buildingsIn } from './ground.js';
 import { Mesher, linear } from './mesher.js';
 import { TileLayer } from './stream.js';
-import { SKIN, SKINS, TINTS, ROOFS, BAY, FLOOR, SHOP_H, cityMaterial, skinTexture } from './facades.js';
+import { SKIN, SKINS, TINTS, BAY, FLOOR, SHOP_H, cityMaterial, skinTexture } from './facades.js';
+import { homeOf } from './homes.js';
 import { QUALITY } from '../quality.js';
 
 /** Far squares hold plain blocks, near ones the same blocks up close. */
@@ -23,23 +24,109 @@ const hash = (i, k) => {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
+/** Lead weathers grey whatever it started as: half way to it. */
+const dull = (hex) => new THREE.Color(hex).lerp(_lead, 0.55).getHex();
+const _lead = new THREE.Color(0x8f9ba0);
 const pick = (list, r) => list[Math.min(list.length - 1, Math.floor(r * list.length))];
 
-/** Each face of a footprint: where it starts, and which way it runs and looks. */
-const FACES = [
-  (w, d) => [-w, d, 1, 0, 0, 1, w * 2],
-  (w, d) => [w, -d, -1, 0, 0, -1, w * 2],
-  (w, d) => [w, d, 0, -1, 1, 0, d * 2],
-  (w, d) => [-w, -d, 0, 1, -1, 0, d * 2]
-];
+/** A wall shorter than this has no room for a window. */
+const BLANK = 2.1;
+
+/**
+ * A corner list moved outwards by `d`, corner by corner. Lists run with the
+ * outside on their left, the way the map has them.
+ */
+function outset(X, Z, d) {
+  const n = X.length;
+  const ox = new Array(n);
+  const oz = new Array(n);
+  let px = 0; let pz = 0;
+  {
+    const l = Math.hypot(X[0] - X[n - 1], Z[0] - Z[n - 1]) || 1;
+    px = -(Z[0] - Z[n - 1]) / l; pz = (X[0] - X[n - 1]) / l;
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const l = Math.hypot(X[j] - X[i], Z[j] - Z[i]) || 1;
+    const nx = -(Z[j] - Z[i]) / l; const nz = (X[j] - X[i]) / l;
+    // a sharp corner would shoot off to infinity: hold it back
+    const k = d / Math.max(0.35, 1 + px * nx + pz * nz);
+    ox[i] = X[i] + (px + nx) * k; oz[i] = Z[i] + (pz + nz) * k;
+    px = nx; pz = nz;
+  }
+  return [ox, oz];
+}
+
+/**
+ * The slopes of a hipped roof over a convex outline: each eave owns the part
+ * of the plan that is nearer to it than to any other. Returns one polygon per
+ * wall as flat `x z d` triples, `d` being the distance in from the eave.
+ */
+function hips(X, Z) {
+  const n = X.length;
+  const E = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const l = Math.hypot(X[j] - X[i], Z[j] - Z[i]) || 1;
+    E.push([X[i], Z[i], (X[j] - X[i]) / l, (Z[j] - Z[i]) / l]);
+  }
+  const far = (e, x, z) => (x - e[0]) * e[3] - (z - e[1]) * e[2];
+  const out = [];
+  let top = 0;
+  for (let i = 0; i < n; i++) {
+    let P = [];
+    for (let k = 0; k < n; k++) P.push(X[k], Z[k]);
+    for (let j = 0; j < n && P.length; j++) {
+      if (j === i) continue;
+      const R = [];
+      const m = P.length / 2;
+      for (let k = 0; k < m; k++) {
+        const q = (k + 1) % m;
+        const x0 = P[k * 2]; const z0 = P[k * 2 + 1]; const x1 = P[q * 2]; const z1 = P[q * 2 + 1];
+        const a = far(E[j], x0, z0) - far(E[i], x0, z0);
+        const b = far(E[j], x1, z1) - far(E[i], x1, z1);
+        if (a >= -1e-6) R.push(x0, z0);
+        if ((a > 1e-6 && b < -1e-6) || (a < -1e-6 && b > 1e-6)) { const t = a / (a - b); R.push(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t); }
+      }
+      P = R;
+    }
+    const poly = [];
+    for (let k = 0; k < P.length; k += 2) { const d = Math.max(0, far(E[i], P[k], P[k + 1])); top = Math.max(top, d); poly.push(P[k], P[k + 1], d); }
+    out.push(poly);
+  }
+  return { slopes: out, edges: E, top, at: (x, z) => { let d = Infinity; for (const e of E) d = Math.min(d, far(e, x, z)); return d; } };
+}
+
+/** A building's corners as x z x z …, for bumping into. */
+const ringOf = (i) => {
+  const out = [];
+  for (let q = BLD.at[i]; q < BLD.at[i + 1]; q++) out.push(BLD.RX[q], BLD.RZ[q]);
+  return out;
+};
+
+/** Triangles of a corner list of any shape, wound to face the sky. */
+const _shape = [];
+function fillRing(X, Z, convex) {
+  const n = X.length;
+  const out = [];
+  if (convex || n < 5) { for (let i = 2; i < n; i++) out.push(0, i - 1, i); return out; }
+  _shape.length = 0;
+  for (let i = 0; i < n; i++) _shape.push(new THREE.Vector2(X[i], -Z[i]));
+  for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(_shape, [])) {
+    const up = (X[b] - X[a]) * (Z[c] - Z[a]) - (Z[b] - Z[a]) * (X[c] - X[a]) < 0;
+    if (up) out.push(a, b, c); else out.push(a, c, b);
+  }
+  return out;
+}
 
 /**
  * Every building in the district, on its real footprint.
  *
- * The map says where a building stands, how it is turned, what it is and —
- * for some — how many floors it has. The rest is made up here, always the
- * same way for the same building: which skin it wears, its colour, its roof,
- * its balconies. Two layers draw them: 400 m squares of plain blocks out to
+ * The map says where a building stands, corner by corner, what it is, how
+ * many floors it has and what its roof is made of and looks like. What no map
+ * knows is made up here, always the same way for the same building: which
+ * skin it wears, its colour, its balconies — unless somebody who lives there
+ * has said what it really looks like (`homes.js`). Two layers draw them: 400 m squares of plain blocks out to
  * the view distance, and 200 m squares round the car where walls are cut into
  * cells that can be knocked out, balconies hang and roofs have their clutter.
  */
@@ -50,6 +137,7 @@ export class Buildings {
     this.colliders = colliders;
     this.breakables = breakables;
     this.masonry = null;
+    this.streamer = streamer;
     this.group = new THREE.Group();
     this.group.name = 'buildings';
     this.group.matrixAutoUpdate = false;
@@ -88,40 +176,47 @@ export class Buildings {
 
   // ----------------------------------------------------------------- rules
 
-  /** Is a point under some other building? Returns its index, or −1. */
-  _under(x, z, not) {
-    let hit = -1;
-    buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
-      if (hit >= 0 || j === not) return;
-      const dx = x - BLD.x[j];
-      const dz = z - BLD.z[j];
-      const c = Math.cos(BLD.rot[j]);
-      const s = Math.sin(BLD.rot[j]);
-      if (Math.abs(dx * c - dz * s) < BLD.hw[j] && Math.abs(dx * s + dz * c) < BLD.hd[j]) hit = j;
-    });
-    return hit;
-  }
-
-  /** Everything the map does not say about building `i`. */
+  /** Everything there is to know about building `i`, and the rest made up. */
   spec(i) {
     const kind = BLD.kind[i];
-    // the pieces of an L-shaped block follow its first piece in every choice
-    let id = i;
-    while (id > 0 && !BLD.first[id]) id--;
+    const mine = homeOf(BLD.x[i], BLD.z[i]);
+    // chance goes by where a building stands, not by its place in a list
+    const id = Math.imul(Math.round(BLD.x[i] * 2), 73856093) ^ Math.imul(Math.round(BLD.z[i] * 2), 19349663);
     const r = (k) => hash(id, k);
-    const hw = BLD.hw[i];
-    const hd = BLD.hd[i];
-    const c = Math.cos(BLD.rot[i]);
-    const s = Math.sin(BLD.rot[i]);
-    const x = BLD.x[i];
-    const z = BLD.z[i];
+    const rot = BLD.rot[i];
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    // the turned box round it, and the biggest rectangle in it: what stands on the roof stands there
+    let x = BLD.x[i];
+    let z = BLD.z[i];
+    let hw = BLD.hw[i];
+    let hd = BLD.hd[i];
+    const n = BLD.at[i + 1] - BLD.at[i];
+    if (BLD.form[i] === 1) {
+      let a2 = 0;
+      for (let q = BLD.at[i], p = BLD.at[i + 1] - 1; q < BLD.at[i + 1]; p = q++) a2 += (BLD.RX[p] - x) * (BLD.RZ[q] - z) - (BLD.RX[q] - x) * (BLD.RZ[p] - z);
+      const k = Math.sqrt(Math.abs(a2) / 2 / (4 * hw * hd));
+      hw *= k * k; hd *= k * k;
+    } else if (BLD.form[i] === 2 && BLD.bat[i + 1] > BLD.bat[i]) {
+      let big = 0;
+      let at = 0;
+      for (let q = BLD.bat[i]; q < BLD.bat[i + 1]; q++) {
+        const B = BLD.box.subarray(q * 4, q * 4 + 4);
+        const a = (B[1] - B[0]) * (B[3] - B[2]);
+        if (a > big) { big = a; at = q * 4; }
+      }
+      const [u0, u1, v0, v1] = BLD.box.subarray(at, at + 4);
+      const u = (u0 + u1) / 2; const v = (v0 + v1) / 2;
+      x += u * c + v * s; z += -u * s + v * c;
+      hw = (u1 - u0) / 2; hd = (v1 - v0) / 2;
+    }
     const wx = (lx, lz) => x + lx * c + lz * s;
     const wz = (lx, lz) => z - lx * s + lz * c;
     const g = this.ground;
 
-    let floors = Math.max(1, BLD.floors[i]);
+    const floors = Math.max(1, mine?.floors ?? BLD.floors[i]);
     const face = BLD.face[i];
-    const shops = !!BLD.shops[i] && (kind === KIND.apartman || kind === KIND.ticari);
+    const shops = mine?.shops ?? (!!BLD.shops[i] && (kind === KIND.apartman || kind === KIND.ticari));
 
     let skin = SKIN.pvc;
     if (kind === KIND.apartman || kind === KIND.ticari) {
@@ -136,65 +231,67 @@ export class Buildings {
     else if (kind === KIND.cami) skin = SKIN.tas;
     else if (kind === KIND.sanayi) skin = SKIN.sanayi;
     else if (kind === KIND.kulube) skin = SKIN.sagir;
+    if (mine?.skin !== undefined && SKIN[mine.skin] !== undefined) skin = SKIN[mine.skin];
 
-    // ground along the four corners, in the order the faces run
-    const cg = [
-      g.landHeight(wx(-hw, hd), wz(-hw, hd)), g.landHeight(wx(hw, hd), wz(hw, hd)),
-      g.landHeight(wx(hw, -hd), wz(hw, -hd)), g.landHeight(wx(-hw, -hd), wz(-hw, -hd))
-    ];
-    const ends = [[cg[0], cg[1]], [cg[2], cg[3]], [cg[1], cg[2]], [cg[3], cg[0]]];
+    // the walls, with the ground at either end of each
+    const faces = [];
+    const cg = [];
+    for (let f = 0; f < n; f++) {
+      const w = wallOf(i, f);
+      cg.push(g.landHeight(w.x, w.z));
+      faces.push(w);
+    }
+    const look = faces[face % n];
+    faces.forEach((w, f) => {
+      w.f = f;
+      w.gA = cg[f]; w.gB = cg[(f + 1) % n];
+      const dot = w.ox * look.ox + w.oz * look.oz;
+      w.side = dot > 0.9 ? 1 : dot < -0.9 ? -1 : 0;     // street, back, neither
+    });
     const lo = Math.min(...cg);
     const hi = Math.max(...cg);
     // the way in is on the street, and that is where the floors count from
-    const front = Math.max(ends[face][0], ends[face][1]);
+    const front = Math.max(look.gA, look.gB);
     const floorY = Math.min(shops ? front : hi, lo + 4.6) + (shops ? 0.02 : 0.15);
 
     let body = floors - (shops ? 1 : 0);
-    if (kind === KIND.cami) body = Math.max(2, floors);
-    if (kind === KIND.sanayi) body = Math.max(2, floors);
+    if (kind === KIND.cami || kind === KIND.sanayi) body = Math.max(2, floors);
     if (shops) body = Math.max(1, body);
     const bodyY = floorY + (shops ? SHOP_H : 0);
     const top = bodyY + body * FLOOR + (kind === KIND.kulube ? 0 : 0.15);
 
     const white = kind === KIND.okul || kind === KIND.kamu || kind === KIND.hastane || kind === KIND.cami;
-    const tint = white ? pick([0xf0ede4, 0xe9e2d0, 0xdfe3e2, 0xe6d6bd], r(3))
+    const tint = mine?.tint ?? (white ? pick([0xf0ede4, 0xe9e2d0, 0xdfe3e2, 0xe6d6bd], r(3))
       : kind === KIND.sanayi ? pick([0xb9c2c6, 0xa9b3a0, 0xc9c3b2, 0x9fb0bd], r(3))
-        : pick(TINTS, r(3));
+        : pick(TINTS, r(3)));
 
-    const small = Math.min(hw, hd);
-    const pitched = kind === KIND.cami ? false
-      : kind === KIND.sanayi || kind === KIND.ticari || kind === KIND.hastane ? false
-        : kind === KIND.okul || kind === KIND.kamu ? r(4) < 0.6
-          : small < 13 && (floors >= 9 ? r(4) < 0.35 : r(4) < 0.86);
-
+    const tiled = mine?.roof ? mine.roof === 'kiremit' : BLD.roof[i] < TILES;
     return {
-      i, id, kind, x, z, c, s, rot: BLD.rot[i], hw, hd, wx, wz, floors, body, shops, face, skin,
-      lo, hi, ends, floorY, bodyY, top, tint, pitched, roof: pick(ROOFS, r(5)), seed: (r(6) * 255) | 0,
+      i, kind, x, z, c, s, rot, hw, hd, wx, wz, floors, body, shops, face: face % n, faces, skin, mine,
+      lo, hi, floorY, bodyY, top, tint, tiled, pitched: mine?.roof ? tiled : !!BLD.pitch[i],
+      balcony: body > 1 && (mine?.balcony ?? ((kind === KIND.apartman || kind === KIND.ev) && r(28) < 0.9)),
+      roof: mine?.roofTint ?? (tiled === BLD.roof[i] < TILES ? ROOF_COLOURS[BLD.roof[i]] : tiled ? 0xb5573c : 0xb9b2a4), seed: (r(6) * 255) | 0,
       u0: (r(7) * 4) | 0, v0: (r(8) * 4) | 0, shopRow: (r(9) * 4) | 0, shopSkin: r(10) < 0.5 ? SKIN.dukkan1 : SKIN.dukkan2, r
     };
   }
 
   // ---------------------------------------------------------------- pieces
 
-  /** What stands on the other side of a wall: open air, a neighbour, itself. */
-  _backing(b, f, near) {
-    const [bx, bz, ax, az, ox, oz, span] = FACES[f](b.hw, b.hd);
-    const at = (t, o) => this._under(b.wx(bx + ax * span * t + ox * o, bz + az * span * t + oz * o),
-      b.wz(bx + ax * span * t + ox * o, bz + az * span * t + oz * o), b.i);
+  /** What stands on the other side of a wall: open air, a neighbour, nothing to see. */
+  _backing(b, F) {
+    const at = (t, o) => buildingAt(F.x + F.ax * F.span * t + F.ox * o, F.z + F.az * F.span * t + F.oz * o, 0, b.i);
     const mid = at(0.5, 0.35);
-    if (mid >= 0 && BLD.floors[mid] >= BLD.floors[b.i] && at(0.08, 0.35) === mid && at(0.92, 0.35) === mid) return 'hidden';
-    if (near === undefined && mid < 0 && at(0.5, 2.4) < 0) return 'open';
-    return at(0.5, 2.4) >= 0 ? 'blind' : 'open';
+    if (mid >= 0 && BLD.floors[mid] >= b.floors && at(0.08, 0.35) === mid && at(0.92, 0.35) === mid) return 'hidden';
+    if (F.span < BLANK) return 'blind';
+    return mid >= 0 || at(0.5, 2.2) >= 0 ? 'blind' : 'open';
   }
 
   /** An upright quad on a wall, `u` along it and `o` out from it. */
   _wall(b, F, u0, u1, y0, y1, o, ua, ub, va, vb, aoA = 255, aoB = 255) {
-    const [bx, bz, ax, az, ox, oz] = F;
-    const lx0 = bx + ax * u0 + ox * o; const lz0 = bz + az * u0 + oz * o;
-    const lx1 = bx + ax * u1 + ox * o; const lz1 = bz + az * u1 + oz * o;
-    const x0 = b.wx(lx0, lz0); const z0 = b.wz(lx0, lz0);
-    const x1 = b.wx(lx1, lz1); const z1 = b.wz(lx1, lz1);
-    const nx = ox * b.c + oz * b.s; const nz = -ox * b.s + oz * b.c;
+    const bx = F.x + F.ox * o; const bz = F.z + F.oz * o;
+    const x0 = bx + F.ax * u0; const z0 = bz + F.az * u0;
+    const x1 = bx + F.ax * u1; const z1 = bz + F.az * u1;
+    const nx = F.ox; const nz = F.oz;
     M.fac2 = aoA;
     const a = M.vert(x0, y0, z0, nx, 0, nz, ua, va);
     M.vert(x1, y0, z1, nx, 0, nz, ub, va);
@@ -208,8 +305,7 @@ export class Buildings {
   /** A closed bay hanging over the pavement, storey over storey. */
   _oriel(b, F, u0, u1, y0, y1, d, ua, ub, va, vb) {
     this._wall(b, F, u0, u1, y0, y1, d, ua, ub, va, vb, 190, 255);
-    const [bx, bz, ax, az, ox, oz] = F;
-    const P = (u, o) => [b.wx(bx + ax * u + ox * o, bz + az * u + oz * o), b.wz(bx + ax * u + ox * o, bz + az * u + oz * o)];
+    const P = (u, o) => [F.x + F.ax * u + F.ox * o, F.z + F.az * u + F.oz * o];
     const k = M.fac0;
     M.fac0 = SKIN.sagir;
     const [a0x, a0z] = P(u0, 0); const [a1x, a1z] = P(u0, d);
@@ -222,6 +318,14 @@ export class Buildings {
     M.fac0 = k;
   }
 
+  /** A level sheet over a corner list, facing the sky or the ground. */
+  _sheet(X, Z, y, convex, up = true, k = 0.3) {
+    const v = M.v;
+    for (let i = 0; i < X.length; i++) M.vert(X[i], y, Z[i], 0, up ? 1 : -1, 0, X[i] * k, Z[i] * k);
+    const T = fillRing(X, Z, convex);
+    for (let i = 0; i < T.length; i += 3) if (up) M.tri(v + T[i], v + T[i + 1], v + T[i + 2]); else M.tri(v + T[i], v + T[i + 2], v + T[i + 1]);
+  }
+
   /** The roof. `near` adds what is only worth drawing from the street. */
   _roof(b, near) {
     const { hw, hd, top } = b;
@@ -229,74 +333,85 @@ export class Buildings {
       b.wx(p[0], p[2]), p[1], b.wz(p[0], p[2]), b.wx(p[3], p[5]), p[4], b.wz(p[3], p[5]),
       b.wx(p[6], p[8]), p[7], b.wz(p[6], p[8]), b.wx(p[9], p[11]), p[10], b.wz(p[9], p[11]), u0, v0, u1, v1);
     M.fac2 = 255; M.fac3 = 0;
+    const convex = BLD.form[b.i] < 2;
+    const X = b.faces.map((w) => w.x);
+    const Z = b.faces.map((w) => w.z);
     if (b.pitched) {
-      const o = 0.5;
-      const W = hw + o;
-      const D = hd + o;
-      const m = Math.min(W, D);
-      const h = Math.min(3.4, m * (0.42 + b.r(11) * 0.12));
+      // the outline itself, or every rectangle that a winding one is made of
+      const eave = 0.5;
+      const over = [];
+      if (convex) over.push(hips(...outset(X, Z, eave)));
+      else {
+        const cx = BLD.x[b.i]; const cz = BLD.z[b.i];
+        for (let q = BLD.bat[b.i]; q < BLD.bat[b.i + 1]; q++) {
+          const [u0, u1, v0, v1] = BLD.box.subarray(q * 4, q * 4 + 4);
+          const xs = []; const zs = [];
+          for (const [u, v] of [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]) { xs.push(cx + u * b.c + v * b.s); zs.push(cz - u * b.s + v * b.c); }
+          over.push(hips(...outset(xs, zs, eave)));
+        }
+      }
+      const m = Math.max(...over.map((o) => o.top), 0.5);
+      const slope = Math.min(0.36 + b.r(11) * 0.08, 4 / m);
       const y = top - 0.02;
-      const yr = y + h;
       const T = 0.8;                             // skin units to a metre of tile
-      M.fac0 = SKIN.kiremit;
+      const run = Math.hypot(1, slope);
+      M.fac0 = b.tiled ? SKIN.kiremit : SKIN.dam;
       M.colour(b.roof);
-      const len = Math.hypot(m, h) * T;
-      const rx = W - m;
-      const rz = D - m;
-      const slope = (ax, az, bx, bz, cx, cz, dx, dz) => {
-        const l = Math.hypot(bx - ax, bz - az) * T;
-        const i0 = M.v;
-        quadL([ax, y, az, bx, y, bz, cx, yr, cz, dx, yr, dz], 0, 0, l, len);
-        // the ridge is shorter than the eaves: keep the tiles square
-        const u = ((dx - ax) * (bx - ax) + (dz - az) * (bz - az)) / Math.max(1e-3, Math.hypot(bx - ax, bz - az)) * T;
-        const w = Math.hypot(cx - dx, cz - dz) * T;
-        M.uv[(i0 + 2) * 2] = u + w;
-        M.uv[(i0 + 3) * 2] = u;
-      };
-      slope(-W, D, W, D, rx, rz, -rx, rz);
-      slope(W, -D, -W, -D, -rx, -rz, rx, -rz);
-      slope(W, D, W, -D, rx, -rz, rx, rz);
-      slope(-W, -D, -W, D, -rx, rz, -rx, -rz);
+      for (const { slopes, edges } of over) {
+        slopes.forEach((P, k) => {
+          const e = edges[k];
+          const v = M.v;
+          const q = P.length / 3;
+          for (let a = 0; a < P.length; a += 3) {
+            M.vert(P[a], y + P[a + 2] * slope, P[a + 1], -e[3] * slope / run, 1 / run, e[2] * slope / run,
+              ((P[a] - e[0]) * e[2] + (P[a + 1] - e[1]) * e[3]) * T, P[a + 2] * run * T);
+          }
+          for (let a = 2; a < q; a++) M.tri(v, v + a - 1, v + a);
+        });
+      }
+      if (!convex) this._sheet(X, Z, y + 0.03, false);
+      if (!near) return;
       M.fac0 = SKIN.dam;
       M.colour(0xe8e2d4);
       M.fac2 = 60;
-      quadL([-W, y, -D, W, y, -D, W, y, D, -W, y, D], 0, 0, W, D);
+      const [ex, ez] = outset(X, Z, eave);
+      this._sheet(ex, ez, y, convex, false);
       M.fac2 = 255;
-      if (near) {
-        const n = 1 + Math.floor(b.r(12) * 2.2);
-        for (let k = 0; k < n; k++) {
-          const px = (b.r(20 + k) - 0.5) * Math.max(1, rx * 2 + m * 0.7);
-          const pz = (b.r(30 + k) - 0.5) * Math.max(1, rz * 2 + m * 0.7);
-          const d = Math.min(1, Math.max(Math.abs(px) - rx, Math.abs(pz) - rz, 0) / m);
-          const yb = y + h * (1 - d) - 0.4;
-          M.colour(pick([0xc9b9a2, 0xb0593f, 0xd8d3c6], b.r(40 + k)));
-          M.fac0 = SKIN.sagir;
-          this._boxL(b, px - 0.35, px + 0.35, yb, yb + 1.5, pz - 0.3, pz + 0.3, 'fblrt');
-          M.colour(0x5a5650);
-          this._boxL(b, px - 0.42, px + 0.42, yb + 1.5, yb + 1.6, pz - 0.37, pz + 0.37, 'fblrt');
-        }
-        if (b.r(13) < 0.6) this._dish(b, (b.r(14) - 0.5) * hw, y + h * 0.75, (b.r(15) - 0.5) * hd);
+      if (b.kind === KIND.kulube) return;
+      const high = (px, pz) => {
+        let d = 0;
+        for (const o of over) d = Math.max(d, o.at(b.wx(px, pz), b.wz(px, pz)));
+        return y + d * slope;
+      };
+      const n = 1 + Math.floor(b.r(12) * 2.2);
+      for (let k = 0; k < n; k++) {
+        const px = (b.r(20 + k) - 0.5) * hw * 1.1;
+        const pz = (b.r(30 + k) - 0.5) * hd * 1.1;
+        const yb = high(px, pz) - 0.35;
+        M.colour(pick([0xc9b9a2, 0xb0593f, 0xd8d3c6], b.r(40 + k)));
+        M.fac0 = SKIN.sagir;
+        this._boxL(b, px - 0.35, px + 0.35, yb, yb + 1.4, pz - 0.3, pz + 0.3, 'fblrt');
+        M.colour(0x5a5650);
+        this._boxL(b, px - 0.42, px + 0.42, yb + 1.4, yb + 1.5, pz - 0.37, pz + 0.37, 'fblrt');
       }
+      if (b.r(13) < 0.6) { const px = (b.r(14) - 0.5) * hw; const pz = (b.r(15) - 0.5) * hd; this._dish(b, px, high(px, pz) + 0.7, pz); }
       return;
     }
     // flat, behind a parapet
     M.fac0 = SKIN.dam;
-    M.colour(b.kind === KIND.sanayi ? 0xb7bcbd : 0xb1aa9c);
+    M.colour(b.roof);
     const ph = b.kind === KIND.kulube ? 0.1 : 0.85;
     const y = near ? top - ph : top;
-    quadL([-hw, y, hd, hw, y, hd, hw, y, -hd, -hw, y, -hd], 0, 0, hw * 0.6, hd * 0.6);
+    this._sheet(X, Z, y, convex);
     if (!near) return;
     M.colour(b.tint, 0.85);
-    const t = 0.22;
-    for (let f = 0; f < 4; f++) {
-      // inside of the parapet, and its coping
-      const F = FACES[f](hw, hd);
-      const [bx, bz, ax, az, ox, oz, sp] = F;
-      const p = (u, o) => [bx + ax * u + ox * o, bz + az * u + oz * o];
-      const [x0, z0] = p(t, -t); const [x1, z1] = p(sp - t, -t);
-      const [x2, z2] = p(0, 0); const [x3, z3] = p(sp, 0);
-      quadL([x1, y, z1, x0, y, z0, x0, top, z0, x1, top, z1], 0, 0, sp / 3, 0.3);
-      quadL([x2, top, z2, x3, top, z3, x1, top, z1, x0, top, z0], 0, 0, sp / 3, 0.1);
+    // inside of the parapet, and its coping
+    const [ix, iz] = outset(X, Z, -0.22);
+    for (let f = 0; f < X.length; f++) {
+      const g = (f + 1) % X.length;
+      const sp = b.faces[f].span / 3;
+      M.quad(ix[g], y, iz[g], ix[f], y, iz[f], ix[f], top, iz[f], ix[g], top, iz[g], 0, 0, sp, 0.3);
+      M.quad(X[f], top, Z[f], X[g], top, Z[g], ix[g], top, iz[g], ix[f], top, iz[f], 0, 0, sp, 0.1);
     }
     if (hw < 3 || hd < 3 || b.kind === KIND.kulube) return;
     // stair head, water tanks, a solar heater
@@ -352,16 +467,19 @@ export class Buildings {
   /** Dome, drum and minaret, on the biggest piece of a mosque. */
   _mosque(b) {
     const m = Math.min(b.hw, b.hd);
-    if (!BLD.first[b.i] || m < 4.5) return;
+    if (m < 4.5) return;
     const R = Math.min(m * 0.86, 13);
     const y = b.top;
     M.fac0 = SKIN.dam; M.fac2 = 255; M.fac3 = 0;
-    M.colour(b.tint);
-    M.column(b.x, y - 0.4, b.z, R * 1.03, R * 1.03, R * 0.24 + 0.4, 20);
-    M.colour(0x8f9ba0);
-    this._dome(b.x, y + R * 0.22, b.z, R, 18, 7);
-    M.colour(0xd8b04a);
-    M.column(b.x, y + R * 0.98, b.z, 0.16, 0.05, 1.6, 5);
+    // a neighbourhood mosque under tiles has a minaret but no dome
+    if (!b.pitched) {
+      M.colour(b.tint);
+      M.column(b.x, y - 0.4, b.z, R * 1.03, R * 1.03, R * 0.24 + 0.4, 20);
+      M.colour(b.roof === undefined ? 0x8f9ba0 : dull(b.roof));
+      this._dome(b.x, y + R * 0.22, b.z, R, 18, 7);
+      M.colour(0xd8b04a);
+      M.column(b.x, y + R * 0.98, b.z, 0.16, 0.05, 1.6, 5);
+    }
     if (m < 6 && b.r(24) < 0.4) return;
     const two = m > 15 || (m > 11 && b.r(25) < 0.4);
     const H = Math.min(46, 22 + m * 1.5 + b.r(26) * 5);
@@ -409,18 +527,17 @@ export class Buildings {
    */
   _walls(b, item) {
     M.fac1 = b.seed;
-    for (let f = 0; f < 4; f++) {
-      const how = this._backing(b, f);
+    for (const F of b.faces) {
+      const how = this._backing(b, F);
+      F.how = how;
       if (how === 'hidden') continue;
-      const F = FACES[f](b.hw, b.hd);
-      const span = F[6];
+      const { span, gA, gB, f } = F;
       const bays = Math.max(1, Math.round(span / BAY));
       const bw = span / bays;
-      const front = f === b.face;
-      const skin = how === 'blind' ? SKIN.sagir : b.skin;
-      const [gA, gB] = b.ends[f];
+      const front = F.side > 0;
+      const skin = how === 'blind' && !(b.mine && front) ? SKIN.sagir : b.skin;
       const foot = Math.min(gA, gB) - 0.35;
-      const shop = b.shops && front;
+      const shop = b.shops && front && span > BLANK;
       const vAt = (y) => b.v0 + (y - b.bodyY) / FLOOR;
       const u0 = skin === SKIN.camli ? b.u0 & 2 : b.u0;
       M.colour(b.tint);
@@ -442,7 +559,7 @@ export class Buildings {
           // the ledge over the shops
           M.fac0 = SKIN.dam; M.colour(0xa9a59b);
           const o = 0.75;
-          const p = (u, k) => [b.wx(F[0] + F[2] * u + F[4] * k, F[1] + F[3] * u + F[5] * k), b.wz(F[0] + F[2] * u + F[4] * k, F[1] + F[3] * u + F[5] * k)];
+          const p = (u, k) => [F.x + F.ax * u + F.ox * k, F.z + F.az * u + F.oz * k];
           const [ax, az] = p(-0.1, 0); const [bx, bz] = p(span + 0.1, 0); const [cx, cz] = p(span + 0.1, o); const [dx, dz] = p(-0.1, o);
           const y1 = b.bodyY + 0.02; const y2 = y1 - 0.24;
           M.fac2 = 255; M.quad(dx, y1, dz, cx, y1, cz, bx, y1, bz, ax, y1, az, 0, 0, bays, 0.2);
@@ -461,15 +578,14 @@ export class Buildings {
       if (b.top - from > 0.05) this._wall(b, F, 0, span, from, b.top, 0, u0, u0 + bays, vAt(from), vAt(b.top), ao0, 255);
 
       // glazed bays hang over the street from the first floor up
-      if (skin === SKIN.camli && (front || (f ^ 1) === b.face) && b.body > 1) {
+      if (skin === SKIN.camli && F.side && span > 3 && b.body > 1) {
         const y0 = b.shops ? b.bodyY : b.bodyY + FLOOR;
         const reach = front ? 1.1 : 0.7;
         for (let k = 0; k < bays; k++) {
           if (((u0 + k) & 1) === 0 || y0 > b.top - 2) continue;
           this._oriel(b, F, k * bw + 0.1, (k + 1) * bw - 0.1, y0, b.top - 0.05, reach, u0 + k, u0 + k + 1, vAt(y0), vAt(b.top - 0.05));
         }
-      } else if (item && QUALITY.balconies && b.body > 1 && how === 'open' && (front || (f ^ 1) === b.face) &&
-        (b.kind === KIND.apartman || (b.kind === KIND.ev && b.body > 1)) && b.r(28) < 0.9) {
+      } else if (item && QUALITY.balconies && b.body > 1 && F.side && span > 3 && (how === 'open' || (b.mine && front)) && b.balcony) {
         this._balconies(b, F, bays, bw, front);
       }
     }
@@ -478,7 +594,7 @@ export class Buildings {
   _balconies(b, F, bays, bw, front) {
     const cols = bays < 3 ? [bays >> 1] : bays < 6 || QUALITY.tier === 'mobile' ? [b.r(29) < 0.5 ? 0 : bays - 1] : [1, bays - 2];
     if (!front && cols.length > 1) cols.length = 1;
-    const [bx, bz, ax, az, ox, oz] = F;
+    const { x: bx, z: bz, ax, az, ox, oz } = F;
     const d = front ? BALC_D : 1.0;
     const glass = b.r(31) < 0.3;
     const tone = pick([0xf1ede2, 0xe3ddd0, b.tint, b.tint, 0xcfcabd], b.r(32));
@@ -488,7 +604,7 @@ export class Buildings {
       for (const c of cols) {
         const u0 = c * bw + 0.12;
         const u1 = (c + 1) * bw - 0.12;
-        const P = (u, o, yy) => [b.wx(bx + ax * u + ox * o, bz + az * u + oz * o), yy, b.wz(bx + ax * u + ox * o, bz + az * u + oz * o)];
+        const P = (u, o, yy) => [bx + ax * u + ox * o, yy, bz + az * u + oz * o];
         const q = (p0, p1, p2, p3, w, h) => M.quad(...p0, ...p1, ...p2, ...p3, 0, 0, w, h);
         M.fac0 = SKIN.dam;
         M.colour(0xc9c4b8);
@@ -513,12 +629,12 @@ export class Buildings {
 
   /** The stretch of wall a car can reach, two rows of cells. */
   _band(b, item, F, f, y0, y1, bucket, bays, bw, u0, v0, unit, gA, gB) {
-    const span = F[6];
+    const span = F.span;
     const cols = Math.max(1, Math.round(span / CELL_W));
     const h = y1 - y0;
     const rows = h > 1.2 ? 2 : 1;
     const rec = {
-      face: f, cols, rows, bandH: h, cells: [], hw: b.hw, hd: b.hd,
+      face: f, F, span, cols, rows, bandH: h, cells: [],
       // skin coordinates of the wall's bottom left corner and what it repeats over
       texW: bw * 4, texH: unit * 4, u0: u0 / 4, v0: v0 / 4,
       baseY: y0 - item.y, g0: gA - y0, g1: gB - y0, bucket, tint: b.tint, seed: b.seed, shop: M.fac3
@@ -583,14 +699,14 @@ export class Buildings {
     let n = 0;
     for (const i of list) {
       const b = this.spec(i);
-      const y = Math.min(...b.ends.flat()) - 0.35;
+      const y = b.lo - 0.35;
       const tall = SKINS[b.skin].win && b.kind !== KIND.cami;
       const item = {
-        kind: 'bina', index: i, x: b.x, y, z: b.z, rot: b.rot,
-        height: b.top - y, hw: b.hw, hd: b.hd, wallW: b.hw * 2, wallZ: 0, colour: b.tint, walls: [],
+        kind: 'bina', index: i, x: BLD.x[i], y, z: BLD.z[i], rot: b.rot,
+        height: b.top - y, hw: BLD.hw[i], hd: BLD.hd[i], colour: b.tint, walls: [],
         detail: tall ? {
           skin: b.skin, tint: b.tint, house: b.pitched, baseY: b.bodyY - y, top: b.top - y, floors: b.body,
-          hw: b.hw, hd: b.hd, street: b.face, shops: b.shops, blind: [0, 1, 2, 3].map((f) => this._backing(b, f) !== 'open')
+          faces: b.faces, street: b.face, shops: b.shops
         } : null
       };
       this._walls(b, item);
@@ -605,12 +721,17 @@ export class Buildings {
       if (!item.walls.length) continue;
       item.mesh = mesh;
       for (const w of item.walls) w.mesh = mesh;
-      item.box = this.colliders.add(item.x, item.z, item.hw, item.hd, item.rot);
+      item.box = this.colliders.add(item.x, item.z, item.hw, item.hd, item.rot, true, BLD.form[item.index] ? ringOf(item.index) : null);
       this.breakables.add(item);
     }
     mesh.userData.items = items;
     this._dirty = true;
     return mesh;
+  }
+
+  /** Builds one building again, its square of the city with it. */
+  change(i) {
+    for (const L of [this.near, this.far]) this.streamer.redo(L, BLD.x[i], BLD.z[i]);
   }
 
   _drop(mesh) {

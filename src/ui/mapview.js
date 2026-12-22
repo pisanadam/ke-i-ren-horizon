@@ -1,6 +1,8 @@
 import { clamp } from '../util/math.js';
 import { drawBadge, COLOURS } from './icons.js';
 import { peerColour } from './minimap.js';
+import { homeEditor, editable } from './homeEditor.js';
+import { BLD, buildingAt } from '../world/cityData.js';
 
 const MIN = 0.055;
 const MAX = 5;
@@ -85,6 +87,8 @@ export class MapView {
   /** Opens the card for a place, or closes it. */
   _select(p) {
     this.pick = p;
+    this.card.classList.remove('wide');
+    if (p) { p.house = buildingAt(p.x, p.z); if (p.house < 0) p.house = buildingAt(p.x, p.z, p.kind === 'ev' ? 16 : 5); }
     this.card.classList.toggle('hidden', !p);
     if (p) {
       this.card.innerHTML = '';
@@ -105,6 +109,12 @@ export class MapView {
       add('IŞINLAN', p.start ? 'ghost-btn' : 'primary', () => this.game.goTo(p));
       add('ROTA ÇİZ', 'ghost-btn', () => { this.game.setWaypoint(p); this.game.closeMap(); });
       if (!p.start && p.kind !== 'ev') add('EVİM YAP', 'ghost-btn', () => { this.game.setHome(p); this._select({ ...p, kind: 'ev', area: 'Evin' }); });
+      if (!p.start && editable(p.house)) {
+        add('BİNAYI DÜZENLE', 'ghost-btn', () => {
+          this.card.classList.add('wide');
+          row.replaceWith(homeEditor(p.house, this.game.city.buildings, () => this._select(p)));
+        });
+      }
       this.card.append(h, s, row);
     }
     this.draw();
@@ -296,7 +306,17 @@ export class MapView {
       const p = this._at(g.waypoint.x, g.waypoint.z);
       drawBadge(ctx, 'hedef', p.x, p.y, 13, { done: true });
     }
-    if (this.pick) {
+    const house = this.pick && !this.pick.start ? this.pick.house : -1;
+    if (house >= 0 && this.zoom > 0.5) {
+      ctx.beginPath();
+      for (let q = BLD.at[house]; q < BLD.at[house + 1]; q++) { const p = this._at(BLD.RX[q], BLD.RZ[q]); ctx.lineTo(p.x, p.y); }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(245,168,28,.75)';
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (this.pick) {
       const p = this._at(this.pick.x, this.pick.z);
       ctx.beginPath();
       ctx.arc(p.x, p.y, 17, 0, 7);

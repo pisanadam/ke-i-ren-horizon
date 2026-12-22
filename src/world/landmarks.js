@@ -1,8 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LANDMARKS, METRO_LINES, TELEFERIK } from './mapData.js';
-import { BLD } from './cityData.js';
-import { buildingsIn } from './ground.js';
+import { buildingAt } from './cityData.js';
 import { reserve } from './reserve.js';
 import { flagTexture } from '../textures.js';
 import { lerp } from '../util/math.js';
@@ -199,19 +198,50 @@ function stairSpot(network, st) {
       let near = null;
       network.eachNear(x, z, 14, (i, d) => { if (d - S.hw[i] < room) { room = d - S.hw[i]; near = i; } });
       if (near === null || room < 3.1) continue;
-      let clear = true;
-      buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
-        const dx = x - BLD.x[j]; const dz = z - BLD.z[j];
-        const c = Math.cos(BLD.rot[j]); const s = Math.sin(BLD.rot[j]);
-        if (Math.abs(dx * c - dz * s) < BLD.hw[j] + 3.4 && Math.abs(dx * s + dz * c) < BLD.hd[j] + 3.4) clear = false;
-      });
-      if (!clear) continue;
+      if (buildingAt(x, z, 3.4) >= 0) continue;
       const score = ring + Math.abs(room - 3.6) * 3;
       if (!best || score < best.score) best = { x, z, yaw: Math.atan2(S.dx[near], S.dz[near]), score };
     }
     if (best && ring > best.score) break;
   }
   return best ?? { x: st.x, z: st.z, yaw: 0 };
+}
+
+// ------------------------------------------------------------------- KULE
+/**
+ * Atatürk Cumhuriyet Kulesi: 197 metres of tower, a viewing terrace near the
+ * top and a Seljuk star over it. The foot is as wide as the map has it; how
+ * the head is divided up is drawn from descriptions, not from its plans.
+ */
+const KULE = { x: 1102.4, z: 2054.3, r: 11.9, tall: 197 };
+
+function tower(kit) {
+  const pale = 0xdcd8ce;
+  const deep = 0x9a978f;
+  kit.cyl(KULE.r, KULE.r, 14, 28, 0, 3, 0, 0x6f8796);                // the round hall at the foot
+  for (const y of [0.4, 5.2, 10]) kit.cyl(KULE.r + 0.5, KULE.r + 0.5, 0.7, 28, 0, y, 0, pale);
+  kit.cyl(4.6, 6.2, 142, 20, 0, 81, 0, pale);
+  for (let k = 0; k < 4; k++) {                                       // ribs, and lift windows between
+    const a = (k / 4) * Math.PI * 2;
+    kit.box(1.1, 140, 2.2, Math.sin(a) * 5.7, 80, Math.cos(a) * 5.7, deep, a);
+    const w = a + Math.PI / 4;
+    for (let y = 22; y < 148; y += 9) kit.box(1.5, 3.4, 0.5, Math.sin(w) * (6.05 - (y - 10) * 0.0113), y, Math.cos(w) * (6.05 - (y - 10) * 0.0113), 0xffd9a0, w, 'glow');
+  }
+  // the head: flares out, three floors of glass, the open terrace
+  kit.cyl(13, 4.8, 9, 32, 0, 154.5, 0, pale);
+  for (let k = 0; k < 3; k++) {
+    kit.cyl(12.6, 12.6, 3, 32, 0, 160.7 + k * 3.8, 0, 0x38536b);
+    kit.cyl(12.66, 12.66, 0.5, 32, 0, 159.9 + k * 3.8, 0, 0xffd9a0, 0, 'glow');
+    kit.cyl(13.4, 13.4, 0.8, 32, 0, 162.6 + k * 3.8, 0, pale);
+  }
+  kit.cyl(13.4, 13.4, 1.3, 32, 0, 171.4, 0, deep);
+  kit.cyl(6.5, 9.5, 6, 24, 0, 174, 0, 0x38536b);
+  // two squares laid across one another make the eight-pointed star
+  for (const a of [0, Math.PI / 4]) {
+    kit.box(15.5, 1.8, 15.5, 0, 178, 0, 0xd8b04a, a);
+    kit.box(10, 1.4, 10, 0, 179.6, 0, pale, a);
+  }
+  kit.cyl(0.25, 1.1, KULE.tall - 180, 8, 0, (KULE.tall + 180) / 2, 0, 0xc9ccd0);
 }
 
 // ------------------------------------------------------------------- BUILD
@@ -249,6 +279,19 @@ export function buildLandmarks(network, ground, colliders) {
   for (const k in buckets) buckets[k].push(...castle[k]);
   colliders.add(spot.x, spot.z, 31 * size, 31 * size, def.rot);
   reserve(spot.x, spot.z, 48 * size);
+
+  // ---- the tower
+  const round = [];
+  for (let k = 0; k < 14; k++) {
+    const a = (-k / 14) * Math.PI * 2;
+    round.push(KULE.x + Math.cos(a) * KULE.r, KULE.z + Math.sin(a) * KULE.r);
+  }
+  const kule = new Kit({ x: KULE.x, y: ground.heightAt(KULE.x, KULE.z), z: KULE.z }, 0);
+  kule.cyl(KULE.r, KULE.r, 14, 28, 0, -5, 0, COL.concrete);
+  tower(kule);
+  for (const k in buckets) buckets[k].push(...kule[k]);
+  colliders.add(KULE.x, KULE.z, KULE.r, KULE.r, 0, true, round);
+  reserve(KULE.x, KULE.z, KULE.r + 6);
 
   // ---- the M4
   const stations = METRO_LINES[0].stations.map((st) => {

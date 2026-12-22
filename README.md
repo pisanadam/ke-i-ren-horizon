@@ -9,7 +9,7 @@ Tarayıcıda çalışır; kurulum, eklenti ya da sunucu istemez.
 ## Oynamak için: tek dosya
 
 **[`index.html`](index.html)** dosyasını indir, çift tıkla, oyna. Motor, harita,
-kod, yazı tipleri ve arayüz bu 2,2 MB'lık dosyanın içindedir. WebGL 2 destekli
+kod, yazı tipleri ve arayüz bu 2,9 MB'lık dosyanın içindedir. WebGL 2 destekli
 güncel bir Chrome, Edge, Firefox ya da Safari yeter. Telefonda da oynanır.
 
 Tek başına sürmek için internet gerekmez. Bağlantı varsa oyun, diğer oyuncuları
@@ -28,8 +28,8 @@ GitHub Pages'te yayınlamak için Pages kaynağını **bu dal + `/ (root)`** se�
 | Alan | 10,4 × 10,4 km, Keçiören ilçesi ve çevresi |
 | Mahalle | 92 (sınırlarıyla) |
 | Adı bilinen sokak ve cadde | 2.870 |
-| Bina kütlesi | 38.771 |
-| Kapı numarası | 7.999 |
+| Bina | 47.923, hepsi gerçek köşeleriyle |
+| Kapı numarası | 8.000 |
 | Yükseklik | 40 m aralıklı gerçek arazi |
 
 - **Sokağını bul.** Menüden *SOKAĞINI BUL* ya da oyunda `M`. Sokak, mahalle ya da
@@ -40,11 +40,28 @@ GitHub Pages'te yayınlamak için Pages kaynağını **bu dal + `/ (root)`** se�
 - M4 metrosu (istasyondan istasyona binilir), teleferik, Estergon Kalesi ve
   ilçenin bilinen yerleri haritadadır.
 
-**Birebir olmayan kısımlar.** Bina yerleri ve taban biçimleri gerçektir ama
-cepheler oyun tarafından üretilir; evinin rengi, balkonu ya da dükkânı
-gerçektekine benzemeyebilir. Kat sayısı çoğu binada haritada yazmadığı için
-tahmindir. OpenStreetMap'te eksik olan sokak adı, bina ya da kapı numarası oyunda
-da eksiktir. Kapı numarası bulunamazsa haritada evinin üstüne dokunman yeter.
+### Binalar ne kadar birebir?
+
+| | Nereden geliyor |
+| --- | --- |
+| Yeri, yönü, taban biçimi | Harita. Girintisi, köşesi, çıkmasıyla; dikdörtgene yuvarlanmaz. OpenStreetMap'te eksik olan 12 bin kadar bina Microsoft'un taban haritasından eklendi |
+| Çatının cinsi ve rengi | Uydu görüntüsü (10 m çözünürlük): kiremit mi düz mü, hangi tonda |
+| Kat sayısı | 624 binada haritada yazılı. Kalanı açık yükseklik verileri ve kış gölgelerinden **tahmin** |
+| Hangi cephe sokağa bakıyor | Adresi kayıtlı 7.500 kadar binada adresindeki sokak, diğerlerinde en yakın sokak |
+| Duvar rengi, pencere, balkon, dükkân | **Gerçek değil**, oyun üretir. Keçiören için bunu gösteren açık bir kaynak yok |
+
+Kat tahmini, kat sayısı bilinen 760 binada (her bölge kendi verisi görülmeden)
+sınandı: 3-4 katlı binaların %90'ı en fazla bir kat şaşıyor. Bina yükseldikçe
+hata büyüyor; 15 kat ve üstünde ortalama 5 kat. Atatürk Cumhuriyet Kulesi'nin
+yeri, taban çapı ve 197 metresi gerçektir, tepesinin ayrıntıları temsilîdir.
+
+**Kendi binanı birebir yap.** Haritada evinin üstüne dokun (ya da adresini
+yaz), *BİNAYI DÜZENLE*'ye bas: kat, cephe tipi, duvar ve çatı rengi, altındaki
+dükkân, balkon. Değişiklik şehirde hemen görünür ve bu tarayıcıda saklanır;
+*Sıfırla* geri alır. Ortak dünyada yalnız sen görürsün.
+
+OpenStreetMap'te eksik olan sokak adı ya da kapı numarası oyunda da eksiktir.
+Kapı numarası bulunamazsa haritada evinin üstüne dokunman yeter.
 
 ## Oynanış
 
@@ -226,14 +243,27 @@ npm run build      # kaynağı kökteki index.html içine paketler
 | `src/net/` | ortak dünya ve özel odalar |
 | `src/post.js` | parlama, güneş huzmesi, hız bulanıklığı, renk |
 
-`src/world/realData.js` üretilmiş dosyadır; `scripts/build-world.py` onu ham
-OpenStreetMap ve yükseklik verisinden yazar.
+`src/world/realData.js` üretilmiş dosyadır, iki adımda yazılır:
+
+```bash
+# çatı rengi, kat sayısı, eksik binalar
+python3 -I scripts/measure-buildings.py <veri> <osm> <dem.npy> binalar.json
+# yollar, mahalleler, binalar: hepsi tek dosyaya
+python3 -I scripts/build-world.py <osm> <dem.npy> binalar.json src/world/realData.js
+```
+
+Ham verilerin ne olduğu ve gereken Python paketleri iki betiğin başında yazar.
 
 ## Kaynaklar ve lisanslar
 
 - Harita verisi **© OpenStreetMap katkıcıları**,
   [ODbL](https://www.openstreetmap.org/copyright). `src/world/realData.js` bu
   veriden türetilmiştir ve aynı lisansa tabidir.
+- OpenStreetMap'te eksik binaların tabanı: Microsoft Building Footprints,
+  [Overture Maps](https://overturemaps.org) üzerinden, ODbL.
+- Kat tahmininde kullanılan yükseklikler: 3D-GloBFP ve GHS-BUILT-H
+  (Avrupa Komisyonu, JRC), ikisi de CC BY 4.0.
+- Çatı renkleri ve gölgeler: değiştirilmiş Copernicus Sentinel verisi içerir.
 - Yükseklik: Terrarium karoları (SRTM ve diğer açık kaynaklar).
 - Yazı tipleri: Barlow ve Barlow Condensed, SIL Open Font License
   (`src/fonts/OFL.txt`).

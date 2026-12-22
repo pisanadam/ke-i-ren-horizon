@@ -42,17 +42,17 @@ export class Profile extends EventTarget {
     } catch { /* a spoiled save starts again rather than breaking the game */ }
     this.d.owned = this.d.owned.filter((id) => CARS.some((c) => c.id === id));
     for (const id of FIRST_CARS) if (!this.d.owned.includes(id)) this.d.owned.push(id);
-    this._dirty = 0;
+    // closing the tab does not wait for a timer
+    window.addEventListener('pagehide', () => { if (this._t) this.flush(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && this._t) this.flush(); });
   }
 
   /** Written a moment later, so a busy second is one write and not thirty. */
-  save() {
-    clearTimeout(this._t);
-    this._t = setTimeout(() => this.flush(), 700);
-  }
+  save() { this._t ||= setTimeout(() => this.flush(), 700); }
 
   flush() {
     clearTimeout(this._t);
+    this._t = 0;
     try { localStorage.setItem(KEY, JSON.stringify(this.d)); } catch { /* private window */ }
   }
 

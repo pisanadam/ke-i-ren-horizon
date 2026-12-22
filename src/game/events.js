@@ -42,8 +42,8 @@ const DRIFT = [
 /** [name, x, z, yaw, metres for three stars] */
 const JUMPS = [
   ['Bademlik Yamacı', 1655, -1540, 1.963, 78], ['Karakaya Uçurumu', 485, -3700, 1.963, 78], ['Esertepe Kanadı', -1900, 1475, 0.785, 76],
-  ['Kanuni Rampası', 935, -2665, 2.356, 74], ['23 Nisan Havası', 2555, -730, 1.571, 70], ['Yeşilöz Atlayışı', 3590, 1520, 1.178, 66],
-  ['Yükseltepe Sıçraması', -3475, -1270, 5.498, 66], ['Yeşiltepe Rampası', 3680, 125, 1.963, 64], ['Ovacık Kaçışı', -1045, -3565, 5.105, 64]
+  ['Kanuni Rampası', 935, -2665, 2.356, 74], ['23 Nisan Havası', 2565, -690, 1.964, 70], ['Yeşilöz Atlayışı', 3590, 1520, 1.178, 66],
+  ['Yükseltepe Sıçraması', -3475, -1270, 5.498, 66], ['Yeşiltepe Rampası', 3656, -27, 2.749, 64], ['Ovacık Kaçışı', -1045, -3565, 5.105, 64]
 ];
 
 // The ramps have to be in the ground before the ground is made, and the

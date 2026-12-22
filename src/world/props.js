@@ -1,8 +1,7 @@
 import { styleFor } from '../vehicles/styles.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BLD, POINTS, coverAt, COVER } from './cityData.js';
-import { buildingsIn } from './ground.js';
+import { POINTS, coverAt, COVER, buildingAt } from './cityData.js';
 import { Mesher } from './mesher.js';
 import { TileLayer } from './stream.js';
 import { isReserved } from './reserve.js';
@@ -87,16 +86,7 @@ export class Props {
     if (isReserved(x, z)) return false;
     const net = this.net;
     if (net._find(x, z, undefined, false) && net._hit.d < net.seg.hw[net._hit.i] + r) return false;
-    let hit = false;
-    buildingsIn(x - 45, z - 45, x + 45, z + 45, (j) => {
-      if (hit) return;
-      const dx = x - BLD.x[j];
-      const dz = z - BLD.z[j];
-      const c = Math.cos(BLD.rot[j]);
-      const s = Math.sin(BLD.rot[j]);
-      if (Math.abs(dx * c - dz * s) < BLD.hw[j] + wall && Math.abs(dx * s + dz * c) < BLD.hd[j] + wall) hit = true;
-    });
-    return !hit;
+    return buildingAt(x, z, wall) < 0;
   }
 
   /** Makes something breakable out of what `draw` writes to the mesher. */
@@ -211,13 +201,7 @@ export class Props {
             if (!inside(x, z) || isReserved(x, z, 2)) continue;
             if (net._find(q.x + nx * (hw + 1.2), q.z + nz * (hw + 1.2), undefined, true) && net._hit.d < net.seg.hw[net._hit.i] + 0.5) continue;
             if (stops.some((p) => Math.hypot(p.x - x, p.z - z) < 13)) continue;
-            let blocked = false;
-            buildingsIn(x - 30, z - 30, x + 30, z + 30, (j) => {
-              const dx = x - BLD.x[j]; const dz = z - BLD.z[j];
-              const c = Math.cos(BLD.rot[j]); const sn = Math.sin(BLD.rot[j]);
-              if (Math.abs(dx * c - dz * sn) < BLD.hw[j] + 1.1 && Math.abs(dx * sn + dz * c) < BLD.hd[j] + 1.1) blocked = true;
-            });
-            if (blocked) continue;
+            if (buildingAt(x, z, 1.1) >= 0) continue;
             const yaw = Math.atan2(q.dx, q.dz) + (sd > 0 ? 0 : Math.PI) + wob;
             cars[kind].push({ x, z, y: q.y + 0.06, yaw, colour, lean: 0.075, dy: slopeAt(net, e, s, q.y) * (sd > 0 ? 1 : -1) });
           }

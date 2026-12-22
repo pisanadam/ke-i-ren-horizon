@@ -252,6 +252,20 @@ export class Ground {
       g.fillStyle = kind === 1 && h & 8 ? PAINT.garden : PAINT.yard[(h >> 5) % PAINT.yard.length];
       const c = Math.cos(BLD.rot[i]);
       const s = Math.sin(BLD.rot[i]);
+      if (BLD.form[i]) {
+        // round the walls as they really run
+        g.strokeStyle = g.fillStyle;
+        g.lineWidth = m * 2;
+        g.lineJoin = 'miter';
+        g.beginPath();
+        for (let q = BLD.at[i]; q < BLD.at[i + 1]; q++) {
+          if (q > BLD.at[i]) g.lineTo(BLD.RX[q], BLD.RZ[q]); else g.moveTo(BLD.RX[q], BLD.RZ[q]);
+        }
+        g.closePath();
+        g.fill();
+        g.stroke();
+        return;
+      }
       g.save();
       g.transform(c, -s, s, c, BLD.x[i], BLD.z[i]);
       const w = BLD.hw[i] + m;

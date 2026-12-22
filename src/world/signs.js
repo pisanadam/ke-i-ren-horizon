@@ -1,17 +1,11 @@
 import * as THREE from 'three';
 import { TileLayer } from './stream.js';
-import { BLD, KIND, POINTS, quarterAt } from './cityData.js';
+import { BLD, KIND, POINTS, quarterAt, wallOf } from './cityData.js';
 import { isReserved } from './reserve.js';
 import { QUALITY } from '../quality.js';
 
 const SIZE = 110;
 const FONT = "'TG Condensed', 'Arial Narrow', sans-serif";
-const FACES = [
-  (w, d) => [0, d, 0, 1, w * 2],
-  (w, d) => [0, -d, 0, -1, w * 2],
-  (w, d) => [w, 0, 1, 0, d * 2],
-  (w, d) => [-w, 0, -1, 0, d * 2]
-];
 const BOARD = {
   okul: ['#f4f4ef', '#173a86'], cami: ['#1f6b4a', '#f7f1e5'], hastane: ['#f4f4ef', '#c3202f'], kamu: ['#173a86', '#f7f1e5']
 };
@@ -121,11 +115,10 @@ export class Signs {
     });
   }
 
-  _face(i, f = BLD.face[i]) {
-    const [lx, lz, nx, nz, span] = FACES[f](BLD.hw[i], BLD.hd[i]);
-    const c = Math.cos(BLD.rot[i]);
-    const s = Math.sin(BLD.rot[i]);
-    return { x: BLD.x[i] + lx * c + lz * s, z: BLD.z[i] - lx * s + lz * c, nx: nx * c + nz * s, nz: -nx * s + nz * c, span };
+  /** The middle of the wall that looks at the street. */
+  _face(i) {
+    const w = wallOf(i, BLD.face[i]);
+    return { x: w.x + w.ax * w.span / 2, z: w.z + w.az * w.span / 2, nx: w.ox, nz: w.oz, span: w.span };
   }
 
   _door(items, i, a) {

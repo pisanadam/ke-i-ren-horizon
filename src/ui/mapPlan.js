@@ -146,17 +146,9 @@ export class MapPlan {
       g.fillStyle = INK.block;
       g.beginPath();
       buildingsIn(x0 - 40, z0 - 40, x1 + 40, z1 + 40, (i) => {
-        const cos = Math.cos(BLD.rot[i]);
-        const sin = Math.sin(BLD.rot[i]);
-        const hw = BLD.hw[i];
-        const hd = BLD.hd[i];
-        for (let q = 0; q < 4; q++) {
-          const lx = q === 0 || q === 3 ? -hw : hw;
-          const lz = q < 2 ? -hd : hd;
-          const wx = BLD.x[i] + lx * cos + lz * sin;
-          const wz = BLD.z[i] - lx * sin + lz * cos;
-          if (q) g.lineTo(wx, wz); else g.moveTo(wx, wz);
-        }
+        const a = BLD.at[i];
+        g.moveTo(BLD.RX[a], BLD.RZ[a]);
+        for (let q = a + 1; q < BLD.at[i + 1]; q++) g.lineTo(BLD.RX[q], BLD.RZ[q]);
         g.closePath();
       });
       g.fill();

@@ -409,7 +409,7 @@ export class Masonry {
   /** The brick layout of one wall, made the first time it is struck. */
   _state(item, wall) {
     if (wall.masonry) return wall.masonry;
-    const span = wall.face < 2 ? wall.hw * 2 : wall.hd * 2;
+    const { span } = wall;
     const cols = wall.cols;
     const cw = span / cols;
     const rows = Math.max(2, Math.round(wall.bandH / COURSE));
@@ -499,22 +499,8 @@ export class Masonry {
 
   /** Where a point on the wall is in the world. */
   _world(item, wall, u, y, inward, out) {
-    const hw = wall.hw;
-    const hd = wall.hd;
-    let lx;
-    let lz;
-    if (wall.face === 0) { lx = -hw + u; lz = hd - inward; }
-    else if (wall.face === 1) { lx = hw - u; lz = -hd + inward; }
-    else if (wall.face === 2) { lx = hw - inward; lz = hd - u; }
-    else { lx = -hw + inward; lz = -hd + u; }
-    const yaw = item.rot ?? 0;
-    const cs = Math.cos(yaw);
-    const sn = Math.sin(yaw);
-    return out.set(
-      item.x + lx * cs + lz * sn,
-      item.y + (wall.baseY ?? 0) + y,
-      item.z - lx * sn + lz * cs
-    );
+    const { F } = wall;
+    return out.set(F.x + F.ax * u - F.ox * inward, item.y + (wall.baseY ?? 0) + y, F.z + F.az * u - F.oz * inward);
   }
 
   /**
@@ -522,7 +508,7 @@ export class Masonry {
    * way the facade texture runs on this face.
    */
   _yaw(item, wall) {
-    return (item.rot ?? 0) + [0, Math.PI, Math.PI / 2, -Math.PI / 2][wall.face];
+    return Math.atan2(wall.F.ox, wall.F.oz);
   }
 
   _place(item, wall, st, L, b, r) {

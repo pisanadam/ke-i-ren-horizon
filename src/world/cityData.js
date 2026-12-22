@@ -126,42 +126,161 @@ export const ROAD_DATA = (() => {
 })();
 
 // --------------------------------------------------------------- buildings
-/** Columns, one entry per oriented box. See scripts/build-world.py. */
+/**
+ * Every building on its real footprint, columns with one entry each.
+ *
+ * `x,z,hw,hd,rot` is the turned box round it. The corners themselves are
+ * `at[i] … at[i+1]` of `RX,RZ`, running so that the outside is on the left of
+ * each wall; `face` says which wall looks at the street. A footprint that
+ * winds (`form` 2) also comes with the overlapping rectangles that fill it,
+ * `bat[i] … bat[i+1]` of `box`, as u0 u1 v0 v1 in the turned box's own axes.
+ */
 export const BLD = (() => {
   const r = new Reader(parts.bld);
   const n = r.u();
   const col = () => { const c = r.b.subarray(r.i, r.i + n); r.i += n; return c; };
-  const [x2, x1, x0, z2, z1, z0, w1, w0, d1, d0, rot, floors, k] = Array.from({ length: 13 }, col);
+  const kind = col().slice();
+  const roof = col().slice();
+  const floors = col().slice();
+  const yaw = col();
   const o = {
-    n,
+    n, floors, roof,
     x: new Float32Array(n), z: new Float32Array(n),
-    hw: new Float32Array(n), hd: new Float32Array(n),
-    rot: new Float32Array(n),
-    floors, kind: new Uint8Array(n), face: new Uint8Array(n),
-    shops: new Uint8Array(n), first: new Uint8Array(n),
+    hw: new Float32Array(n), hd: new Float32Array(n), rot: new Float32Array(n),
+    kind: new Uint8Array(n), form: new Uint8Array(n), shops: new Uint8Array(n),
+    known: new Uint8Array(n), pitch: new Uint8Array(n), face: new Uint8Array(n),
+    at: new Uint32Array(n + 1), bat: new Uint32Array(n + 1), RX: null, RZ: null, box: null,
     name: new Map(), addr: new Map()
   };
   for (let i = 0; i < n; i++) {
-    o.x[i] = ((x2[i] << 16) | (x1[i] << 8) | x0[i]) / 10 - 6000;
-    o.z[i] = ((z2[i] << 16) | (z1[i] << 8) | z0[i]) / 10 - 6000;
-    o.hw[i] = ((w1[i] << 8) | w0[i]) / 10;
-    o.hd[i] = ((d1[i] << 8) | d0[i]) / 10;
-    o.rot[i] = rot[i] * Math.PI / 360;
-    o.kind[i] = k[i] & 15;
-    o.face[i] = (k[i] >> 4) & 3;
-    o.shops[i] = (k[i] >> 6) & 1;
-    o.first[i] = k[i] >> 7;
+    o.kind[i] = kind[i] & 15;
+    o.form[i] = (kind[i] >> 4) & 3;
+    o.shops[i] = (kind[i] >> 6) & 1;
+    o.known[i] = kind[i] >> 7;
+    o.pitch[i] = (roof[i] >> 6) & 1;
+    roof[i] &= 63;
+    o.rot[i] = yaw[i] * Math.PI / 360;
   }
+  for (let i = 0; i < n; i++) o.face[i] = r.u();
+  for (let i = 0, x = 0, z = 0; i < n; i++) {
+    x += r.s(); z += r.s();
+    o.x[i] = x / 10; o.z[i] = z / 10;
+    o.hw[i] = r.u() / 10; o.hd[i] = r.u() / 10;
+  }
+  const q = new Reader(parts.ring);
+  const X = []; const Z = []; const B = [];
+  for (let i = 0; i < n; i++) {
+    o.at[i] = X.length;
+    o.bat[i] = B.length / 4;
+    if (!o.form[i]) {
+      const c = Math.cos(o.rot[i]); const s = Math.sin(o.rot[i]);
+      const w = o.hw[i]; const d = o.hd[i];
+      for (let k = 0; k < 4; k++) {
+        const u = k === 0 || k === 3 ? -w : w;
+        const v = k < 2 ? d : -d;
+        X.push(o.x[i] + u * c + v * s);
+        Z.push(o.z[i] - u * s + v * c);
+      }
+      continue;
+    }
+    let x = Math.round(o.x[i] * 10);
+    let z = Math.round(o.z[i] * 10);
+    for (let k = q.u(); k > 0; k--) {
+      x += q.s(); z += q.s();
+      X.push(x / 10); Z.push(z / 10);
+    }
+    if (o.form[i] === 2) for (let k = q.u() * 4; k > 0; k--) B.push(q.s() / 5);
+  }
+  o.at[n] = X.length;
+  o.bat[n] = B.length / 4;
+  o.RX = Float32Array.from(X);
+  o.RZ = Float32Array.from(Z);
+  o.box = Float32Array.from(B);
+  const d = new Reader(parts.door);
   let at = 0;
-  for (let c = r.u(); c > 0; c--) { at += r.u(); o.name.set(at, STR[r.u()]); }
+  for (let c = d.u(); c > 0; c--) { at += d.u(); o.name.set(at, STR[d.u()]); }
   at = 0;
-  for (let c = r.u(); c > 0; c--) {
-    at += r.u();
-    const street = STR[r.u()];
-    o.addr.set(at, { street, no: STR[r.u()] });
+  for (let c = d.u(); c > 0; c--) {
+    at += d.u();
+    const street = STR[d.u()];
+    o.addr.set(at, { street, no: STR[d.u()] });
   }
   return o;
 })();
+/** Roof colours: the first `TILES` are tiles, the rest are everything else. */
+export const ROOF_COLOURS = HEAD.roofs;
+export const TILES = HEAD.tiles;
+
+/** Wall `f` of building `i`: where it starts, which way it runs and looks, how long it is. */
+export function wallOf(i, f, out = {}) {
+  const a = BLD.at[i];
+  const n = BLD.at[i + 1] - a;
+  const p = a + (f % n);
+  const q = a + ((f + 1) % n);
+  out.x = BLD.RX[p]; out.z = BLD.RZ[p];
+  const dx = BLD.RX[q] - out.x; const dz = BLD.RZ[q] - out.z;
+  out.span = Math.hypot(dx, dz) || 1e-3;
+  out.ax = dx / out.span; out.az = dz / out.span;
+  out.ox = -out.az; out.oz = out.ax;
+  return out;
+}
+
+/** Is a point inside a building's walls, or within `m` of them? */
+export function inBuilding(i, x, z, m = 0) {
+  const dx = x - BLD.x[i]; const dz = z - BLD.z[i];
+  const c = Math.cos(BLD.rot[i]); const s = Math.sin(BLD.rot[i]);
+  if (Math.abs(dx * c - dz * s) >= BLD.hw[i] + m || Math.abs(dx * s + dz * c) >= BLD.hd[i] + m) return false;
+  if (!BLD.form[i]) return true;
+  let odd = false;
+  const { RX, RZ } = BLD;
+  const a = BLD.at[i]; const b = BLD.at[i + 1];
+  for (let p = a, q = b - 1; p < b; q = p++) {
+    if ((RZ[p] > z) !== (RZ[q] > z) && x < ((RX[q] - RX[p]) * (z - RZ[p])) / (RZ[q] - RZ[p]) + RX[p]) odd = !odd;
+    if (m > 0) {
+      const ex = RX[q] - RX[p]; const ez = RZ[q] - RZ[p];
+      const t = Math.max(0, Math.min(1, ((x - RX[p]) * ex + (z - RZ[p]) * ez) / (ex * ex + ez * ez || 1)));
+      if (Math.hypot(RX[p] + ex * t - x, RZ[p] + ez * t - z) < m) return true;
+    }
+  }
+  return odd;
+}
+
+/** Every building filed under each 32 m square its box touches. */
+const YARD = 32;
+const YN = Math.ceil((HALF * 2 + 400) / YARD);
+const yardOf = (v) => Math.max(0, Math.min(YN - 1, Math.floor((v + HALF + 200) / YARD)));
+const yards = (() => {
+  const from = new Uint32Array(YN * YN + 1);
+  const each = (fn) => {
+    for (let i = 0; i < BLD.n; i++) {
+      const c = Math.abs(Math.cos(BLD.rot[i])); const s = Math.abs(Math.sin(BLD.rot[i]));
+      const ex = BLD.hw[i] * c + BLD.hd[i] * s; const ez = BLD.hw[i] * s + BLD.hd[i] * c;
+      const a1 = yardOf(BLD.x[i] + ex); const b1 = yardOf(BLD.z[i] + ez);
+      for (let b = yardOf(BLD.z[i] - ez); b <= b1; b++) for (let a = yardOf(BLD.x[i] - ex); a <= a1; a++) fn(b * YN + a, i);
+    }
+  };
+  each((k) => { from[k + 1]++; });
+  for (let k = 0; k < YN * YN; k++) from[k + 1] += from[k];
+  const list = new Uint32Array(from[YN * YN]);
+  const at = from.slice();
+  each((k, i) => { list[at[k]++] = i; });
+  return { from, list };
+})();
+
+/** The building a point is in, or within `m` metres of, other than `not`; −1 for open air. */
+export function buildingAt(x, z, m = 0, not = -1) {
+  const b1 = yardOf(z + m); const a1 = yardOf(x + m);
+  for (let b = yardOf(z - m); b <= b1; b++) {
+    for (let a = yardOf(x - m); a <= a1; a++) {
+      const k = b * YN + a;
+      for (let p = yards.from[k]; p < yards.from[k + 1]; p++) {
+        const i = yards.list[p];
+        if (i !== not && inBuilding(i, x, z, m)) return i;
+      }
+    }
+  }
+  return -1;
+}
 export const KIND = Object.fromEntries(HEAD.kinds.map((k, i) => [k, i]));
 
 // ---------------------------------------------------------- neighbourhoods
