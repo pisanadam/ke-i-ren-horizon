@@ -7,6 +7,8 @@ import { groundDetailTexture } from '../textures.js';
 import { QUALITY } from '../quality.js';
 
 const CORRIDOR = 13;   // metres over which the hillside eases into a street
+/** Spacing of the lattice the ground near the car is drawn on, metres. */
+const STEP = QUALITY.terrainStep;
 const KERB = 0.14;     // kerb height, matching the pavement meshes in roads.js
 /** Squares of coarse ground the backdrop can be cut away under. */
 const MASK_R = 5;
@@ -62,7 +64,8 @@ const greenBox = GREENS.map((g) => {
  *
  * Heights are one function, `heightAt`, used by wheels, feet and meshes
  * alike: the tarmac on a street, a kerb's height more on its pavement, and
- * past that the hillside, drawn towards the streets round it.
+ * past that the hillside, drawn towards the streets round it and flat between
+ * the corners of the lattice its mesh is made on.
  *
  * Looks are painted. Every square of ground carries a picture of itself —
  * parks, pitches, back yards, and far off the streets too — so a pitch ends
@@ -102,6 +105,40 @@ export class Ground {
     return base + (s.y / s.w - base) * f;
   }
 
+  /** The hillside at a corner of the lattice its mesh is drawn on. */
+  _corner(i, j) {
+    const C = (this._corners ??= { key: new Float64Array(1 << 16).fill(NaN), y: new Float32Array(1 << 16) });
+    const key = i * 1048576 + j;
+    const at = (Math.imul(i, 73856093) ^ Math.imul(j, 19349663)) & 65535;
+    if (C.key[at] !== key) {
+      C.key[at] = key;
+      C.y[at] = this.landHeight(i * STEP, j * STEP);
+    }
+    return C.y[at];
+  }
+
+  /**
+   * The hillside as it is drawn: flat between the corners of its triangles.
+   * What stands on it has to stand on that, or wheels sink into the grass
+   * wherever the slope bends.
+   */
+  drawnHeight(x, z) {
+    const u = x / STEP;
+    const v = z / STEP;
+    const i = Math.floor(u);
+    const j = Math.floor(v);
+    const a = u - i;
+    const b = v - j;
+    const y10 = this._corner(i + 1, j);
+    const y01 = this._corner(i, j + 1);
+    if (a + b <= 1) {
+      const y = this._corner(i, j);
+      return y + (y10 - y) * a + (y01 - y) * b;
+    }
+    const y = this._corner(i + 1, j + 1);
+    return y + (y01 - y) * (1 - a) + (y10 - y) * (1 - b);
+  }
+
   /** Extra height from a jump ramp, if the point is on one. */
   rampRise(x, z) {
     const hit = rampAt(x, z);
@@ -132,7 +169,7 @@ export class Ground {
         if (outer || S.deck[i]) return ry + KERB * smoothstep(hw, hw + 0.3, d) + rise;
       }
     }
-    return this.landHeight(x, z) + rise;
+    return this.drawnHeight(x, z) + rise;
   }
 
   /** @param {THREE.Vector3} [out] filled in and returned, to spare an allocation per call */
@@ -357,7 +394,7 @@ diffuseColor.rgb = cover.rgb * grain * (0.78 + broad.g * 0.44);`);
     const h = new Float32Array(w * w);
     for (let j = 0; j < w; j++) {
       const z = z0 + (j - 1) * step;
-      for (let i = 0; i < w; i++) h[j * w + i] = this.landHeight(x0 + (i - 1) * step, z);
+      for (let i = 0; i < w; i++) h[j * w + i] = this._corner(Math.round((x0 + (i - 1) * step) / STEP), Math.round(z / STEP));
       if (j % 4 === 3) yield;
     }
     const N = (n + 1) * (n + 1);

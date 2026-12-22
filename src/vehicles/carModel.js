@@ -14,8 +14,9 @@ import { styleFor } from './styles.js';
  * Cars.
  *
  * `styles.js` says what each one looks like, `build/` presses and cuts the
- * metal, and this file sorts the result into meshes. Three grades: `high` is
- * the car you own, `mid` the ones you race, `low` the traffic.
+ * metal, and this file sorts the result into meshes. Four grades: `high` is
+ * the car you own, `mid` the ones you race, `low` the traffic, and `crash`
+ * what a traffic car is swapped for when somebody drives into it.
  *
  * Local space: +Z is forward, +X is the car's LEFT, Y = 0 is the road.
  */
@@ -28,7 +29,11 @@ const GRADES = {
   // the same for the glasshouse
   high: { u: 124, a: 22, d: 12, c: 56, s: 8, r: 5, t: 9, fine: true, gaps: true, floor: true, gap: 0.0065, wheel: 2 },
   mid: { u: 52, a: 10, d: 5, c: 26, s: 4, r: 3, t: 4, fine: false, gaps: true, floor: true, gap: 0.009, wheel: 1 },
-  low: { u: 34, a: 6, d: 3, c: 16, s: 2, r: 2, t: 2, fine: false, gaps: false, floor: false, low: true, wheel: 0 }
+  low: { u: 34, a: 6, d: 3, c: 16, s: 2, r: 2, t: 2, fine: false, gaps: false, floor: false, low: true, wheel: 0 },
+  // the traffic's car again, with panels small enough to fold
+  crash: RICH_PAINT
+    ? { u: 72, a: 12, d: 9, c: 30, s: 4, r: 3, t: 5, fine: false, gaps: true, floor: false, gap: 0.009, low: true, wheel: 0 }
+    : { u: 52, a: 8, d: 6, c: 24, s: 3, r: 2, t: 3, fine: false, gaps: true, floor: false, gap: 0.011, low: true, wheel: 0 }
 };
 
 /** Light has trouble getting under the sills and into the corners. */
@@ -42,7 +47,7 @@ function shader(S) {
 /**
  * Builds all geometry for one vehicle spec.
  * @param {object} spec entry from the catalogue
- * @param {'high'|'mid'|'low'} grade
+ * @param {'high'|'mid'|'low'|'crash'} grade
  */
 export function buildCarParts(spec, grade = 'high') {
   const Q = GRADES[grade] ?? GRADES.high;
@@ -272,12 +277,35 @@ function flakes(mat, amount) {
   mat.customProgramCacheKey = () => 'flake';
 }
 
+/**
+ * Sheet metal that has been folded is not smooth any more: it breaks into
+ * flat facets with sharp edges between them. `aBent` says how much of that
+ * there is at each vertex, and is missing, so nought, on a car that is whole.
+ */
+function creased(mat) {
+  const before = mat.onBeforeCompile;
+  const key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = (sh, r) => {
+    before.call(mat, sh, r);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aBent; varying float vBent;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBent = aBent;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBent;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = min(1.0, roughnessFactor + vBent * 0.16);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      if (vBent > 0.01) {
+        normal = normalize(mix(normal, normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))), vBent));
+        nonPerturbedNormal = normal;
+      }`);
+  };
+  mat.customProgramCacheKey = () => `${key}|bent`;
+  return mat;
+}
+
 const MATS = {
   paint: (rich = false) => {
-    if (!rich) return new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.3, metalness: 0.32, envMapIntensity: 1.25 });
+    if (!rich) return creased(new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.3, metalness: 0.32, envMapIntensity: 1.25 }));
     const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.4, metalness: 0.4, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.05 });
     flakes(m, 0.17);
-    return m;
+    return creased(m);
   },
   detail: () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.05, envMapIntensity: 0.7 }),
   gloss: () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.14, metalness: 0.1, envMapIntensity: 1.2 }),

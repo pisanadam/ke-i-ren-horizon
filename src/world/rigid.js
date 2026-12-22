@@ -4,16 +4,16 @@ import { QUALITY } from '../quality.js';
 /**
  * Rigid bodies.
  *
- * Everything that gets knocked loose — a snapped lamp column, the rubble off
- * a wall, a parked car sent cartwheeling down the street — is a box with a
- * mass and an inertia tensor, integrated properly and bounced off the
- * heightfield with contact impulses. That is what makes debris tumble, land
- * on a corner, roll over and settle instead of sliding about flat.
+ * Everything loose — the rubble off a wall, a skip sent down the street, the
+ * leaves off a tree — is a box with a mass and an inertia tensor, integrated
+ * properly and bounced off the heightfield with contact impulses. That is
+ * what makes things tumble, land on a corner, roll over and settle instead of
+ * sliding about flat.
  *
  * It is deliberately not a general physics engine. Bodies never collide with
  * each other, only with the ground: with a hundred pieces of rubble in the
- * air the pairwise test is where all the time would go, and two bits of a
- * broken lamp post passing through each other is not something anybody
+ * air the pairwise test is where all the time would go, and two
+ * bricks passing through each other is not something anybody
  * notices while it is happening. What they do notice is a plank landing flat
  * and stopping dead, which is exactly what the contact solver here prevents.
  *
@@ -55,7 +55,8 @@ class Body {
     this.friction = 0.62;
     this.alive = false;
     this.render = true;
-    this.shape = 'box';
+    /** Extra air resistance, for things that flutter. */
+    this.drag = 0;
     this.asleep = false;
     this.still = 0;
     this.life = 0;
@@ -107,37 +108,11 @@ export class RigidWorld {
     this.mesh = new THREE.InstancedMesh(opts.geometry ?? geo, mat, this.max);
     this.mesh.name = opts.name ?? 'debris';
 
-    const panelMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, roughness: 0.48, metalness: 0.48, envMapIntensity: 2.4
-    });
-    this.panelMesh = new THREE.InstancedMesh(geo, panelMat, this.max);
-    this.panelMesh.name = 'wreck-panels';
-
-    // The old wreck rendered tyres as cuboids.  A low-sided cylinder costs
-    // almost the same and, with full rigid-body orientation, actually rolls.
-    const wheelGeo = new THREE.CylinderGeometry(1, 1, 2, 14, 1);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04 });
-    this.wheelMesh = new THREE.InstancedMesh(wheelGeo, wheelMat, this.max);
-    this.wheelMesh.name = 'wreck-wheels';
-
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, roughness: 0.18, metalness: 0.04,
-      transparent: true, opacity: 0.58, depthWrite: false, side: THREE.DoubleSide
-    });
-    this.glassMesh = new THREE.InstancedMesh(geo, glassMat, this.max);
-    this.glassMesh.name = 'wreck-glass';
-
-    this.renderMeshes = {
-      box: this.mesh, panel: this.panelMesh, wheel: this.wheelMesh, glass: this.glassMesh
-    };
-    for (const m of Object.values(this.renderMeshes)) {
-      m.castShadow = m !== this.glassMesh;
-      m.receiveShadow = true;
-      m.frustumCulled = false;
-      m.count = 0;
-      scene.add(m);
-    }
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0;
+    scene.add(this.mesh);
 
     this._dummy = new THREE.Object3D();
     this._m3 = new THREE.Matrix3();
@@ -188,7 +163,7 @@ export class RigidWorld {
     if (!Number.isFinite(o.x + o.y + o.z)) { b.alive = false; return b; }
     b.vel.set(o.vx ?? 0, o.vy ?? 0, o.vz ?? 0);
     b.spin.set(o.sx ?? 0, o.sy ?? 0, o.sz ?? 0);
-    b.half.set(Math.max(0.03, o.hx), Math.max(0.03, o.hy), Math.max(0.03, o.hz));
+    b.half.set(Math.max(0.03, o.hx), Math.max(0.004, o.hy), Math.max(0.03, o.hz));
     if (o.quat) b.quat.copy(o.quat);
     else b.quat.setFromEuler(this._euler.set(o.pitch ?? 0, o.yaw ?? 0, o.roll ?? 0, 'YXZ'));
     b.colour.set(o.colour ?? 0x8a8a8a);
@@ -196,7 +171,8 @@ export class RigidWorld {
     b.friction = o.friction ?? 0.62;
     b._mass(o.mass ?? (8 * b.half.x * b.half.y * b.half.z * 600));
     b.render = o.render !== false;
-    b.shape = this.renderMeshes[o.shape] ? o.shape : 'box';
+    b.drag = o.drag ?? 0;
+    b.id = 0;
     b.alive = true;
     b.asleep = false;
     b.still = 0;
@@ -242,7 +218,7 @@ export class RigidWorld {
   _integrate(b, dt) {
     b.vel.y -= G * dt;
     // gentle air drag, so nothing keeps spinning for ever
-    b.vel.multiplyScalar(1 - 0.28 * dt);
+    b.vel.multiplyScalar(1 - Math.min(0.5, (0.28 + b.drag) * dt));
     b.spin.multiplyScalar(1 - 0.9 * dt);
 
     b.pos.addScaledVector(b.vel, dt);
@@ -431,39 +407,35 @@ export class RigidWorld {
 
   _render() {
     const d = this._dummy;
-    const counts = { box: 0, panel: 0, wheel: 0, glass: 0 };
+    const mesh = this.mesh;
+    // meshes that can draw it (the brick rubble) dissolve; the rest shrink
+    const fa = mesh.geometry.attributes.aFade;
+    const va = mesh.geometry.attributes.aVar;
+    let n = 0;
     for (const b of this.bodies) {
       if (!b.alive || !b.render) continue;
-      const shape = this.renderMeshes[b.shape] ? b.shape : 'box';
-      const mesh = this.renderMeshes[shape];
-      const n = counts[shape]++;
       d.position.copy(b.pos);
       d.quaternion.copy(b.quat);
       // 1 while whole, down to 0 as it dissolves
       const fade = b.life > b.fadeAt ? Math.max(0, 1 - (b.life - b.fadeAt) / b.fadeFor) : 1;
       const k = 0.55 + 0.45 * fade;
-      if (shape === 'wheel') d.scale.copy(b.half).multiplyScalar(k);
-      else d.scale.set(b.half.x * 2 * k, b.half.y * 2 * k, b.half.z * 2 * k);
+      d.scale.set(b.half.x * 2 * k, b.half.y * 2 * k, b.half.z * 2 * k);
       d.updateMatrix();
       mesh.setMatrixAt(n, d.matrix);
       mesh.setColorAt(n, b.colour);
-      // meshes that can draw it (the brick rubble) dissolve; the rest shrink
-      const fa = mesh.geometry.attributes.aFade;
       if (fa) fa.array[n] = fade;
-      const va = mesh.geometry.attributes.aVar;
       if (va) va.array[n] = b.tint;
+      n++;
     }
-    for (const [shape, mesh] of Object.entries(this.renderMeshes)) {
-      mesh.count = counts[shape];
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      if (mesh.geometry.attributes.aFade) mesh.geometry.attributes.aFade.needsUpdate = true;
-      if (mesh.geometry.attributes.aVar) mesh.geometry.attributes.aVar.needsUpdate = true;
-    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    if (fa) fa.needsUpdate = true;
+    if (va) va.needsUpdate = true;
   }
 
   clear() {
     for (const b of this.bodies) b.alive = false;
-    for (const m of Object.values(this.renderMeshes)) m.count = 0;
+    this.mesh.count = 0;
   }
 }

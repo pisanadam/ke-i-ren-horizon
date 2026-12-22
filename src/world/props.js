@@ -257,7 +257,7 @@ export class Props {
           const y = this.ground.heightAt(x, z);
           const yaw = Math.atan2(q.dx, q.dz);
           if (inside(x, z)) {
-            this._thing(items, { kind: 'lamba', x, y, z, height: 8.2, colour: 0x6b6257 }, 0.18, 0.18, 0, () => {
+            this._thing(items, { kind: 'lamba', x, y, z, height: 8.2 }, 0.18, 0.18, 0, () => {
               M.colour(0x6b6257).column(x, y, z, 0.17, 0.11, 8.2, 6);
               M.box(x, z, yaw, -0.85, 0.85, y + 7.5, y + 7.62, -0.06, 0.06, 'fblrtu', 0);
             });
@@ -320,9 +320,9 @@ export class Props {
           // laid along the slope of the street
           E.set(-Math.atan(l.dy), Math.atan2(l.dx, l.dz), 0);
           pools.setMatrixAt(i, m.compose(P.set(l.x + Math.sin(l.yaw) * f, l.py + 0.05, l.z + Math.cos(l.yaw) * f), Q.setFromEuler(E), S.set(6.5 * l.k, 1, 8.5 * l.k)));
-          ref.push({ mesh: pools, index: i });
+          ref.push({ mesh: pools, index: i, pool: true });
         }
-        items.push({ kind: 'lamba', x: l.x, y: l.y, z: l.z, height: 8 * l.k, colour: STEEL, headColour: DARK, instances: ref, box: this.colliders.add(l.x, l.z, 0.16, 0.16) });
+        items.push({ kind: 'lamba', x: l.x, y: l.y, z: l.z, height: 8 * l.k, instances: ref, box: this.colliders.add(l.x, l.z, 0.16, 0.16) });
       });
       mesh.computeBoundingSphere();
       pools?.computeBoundingSphere();
@@ -341,6 +341,7 @@ export class Props {
         mesh.setColorAt(i, col.setHex(c.colour));
         const it = {
           kind: 'park', x: c.x, y: c.y, z: c.z, height: 1.5, yaw: c.yaw, colour: c.colour,
+          type: this.shells[k].id, pitch: -Math.atan(c.dy), lean: c.lean,
           instances: [{ mesh, index: i }], box: this.colliders.add(c.x, c.z, spec.width * 0.5, spec.length * 0.5, c.yaw)
         };
         items.push(it);
@@ -393,13 +394,7 @@ export class Props {
   _shelter(items, x, y, z, yaw) {
     const s = Math.sin(yaw); const c = Math.cos(yaw);
     const o = {
-      kind: 'durak', x, y, z, height: 2.5, yaw, colour: 0x39404a,
-      pieces: [
-        { y: y + 2.4, hx: 2, hy: 0.06, hz: 0.7, mass: 90, colour: 0x39404a, spread: 0.4 },
-        { y: y + 1.3, dz: -0.6, hx: 1.9, hy: 0.9, hz: 0.04, mass: 60, colour: 0x86a7b4, spread: 0.8, shape: 'glass' },
-        { y: y + 1.2, dx: 1.9, hx: 0.05, hy: 1.1, hz: 0.4, mass: 40, colour: 0xd8a02c, spread: 1 },
-        { y: y + 0.5, dz: -0.3, hx: 1.3, hy: 0.05, hz: 0.2, mass: 30, colour: 0x8a6a42, spread: 0.7 }
-      ]
+      kind: 'durak', x, y, z, height: 2.5, yaw
     };
     this._thing(items, o, 2, 0.75, yaw, () => {
       const box = (...a) => M.box(x, z, yaw, ...a, 0);
@@ -424,7 +419,7 @@ export class Props {
     // local +Z faces the oncoming driver
     const yaw = Math.atan2(-dx, -dz);
     const lx = dz; const lz = -dx;            // towards the middle of the road
-    const o = { kind: 'lamba', x, y, z, height: H, colour: 0x3c4148, headColour: DARK };
+    const o = { kind: 'lamba', x, y, z, height: H };
     const heads = [[x + lx * arm, y + H - 0.62, z + lz * arm, 1], [x, y + 2.6, z, 0.85]];
     this._thing(items, o, 0.16, 0.16, 0, () => {
       M.colour(0x3c4148).column(x, y, z, 0.13, 0.09, H, 6);
@@ -449,8 +444,7 @@ export class Props {
 
   _skip(items, x, y, z, yaw, colour) {
     this._thing(items, {
-      kind: 'cop', x, y, z, height: 1.2, yaw, colour,
-      pieces: [{ y: y + 0.65, hx: 0.85, hy: 0.5, hz: 0.5, mass: 130, colour, spread: 0.2 }, { y: y + 1.3, hx: 0.85, hy: 0.04, hz: 0.5, mass: 14, colour: DARK, spread: 0.8 }]
+      kind: 'cop', x, y, z, height: 1.2, yaw, mass: 190
     }, 0.85, 0.5, yaw, () => {
       M.colour(colour).box(x, z, yaw, -0.85, 0.85, y + 0.18, y + 1.12, -0.5, 0.5, 'fblru', 0);
       M.colour(colour, 0.72).box(x, z, yaw, -0.9, 0.9, y + 1.0, y + 1.1, -0.55, 0.55, 'fblrtu', 0);
@@ -461,8 +455,7 @@ export class Props {
 
   _bin(items, x, y, z) {
     this._thing(items, {
-      kind: 'cop', x, y, z, height: 1, colour: 0x2f6f78,
-      pieces: [{ y: y + 0.6, hx: 0.24, hy: 0.4, hz: 0.24, mass: 18, colour: 0x2f6f78, spread: 0.8, restitution: 0.3 }]
+      kind: 'cop', x, y, z, height: 1, mass: 16
     }, 0.24, 0.24, 0, () => {
       M.colour(0x2f6f78).column(x, y + 0.2, z, 0.21, 0.26, 0.75, 8, true);
       M.colour(DARK).column(x, y, z, 0.05, 0.05, 0.25, 4);
@@ -471,8 +464,7 @@ export class Props {
 
   _bench(items, x, y, z, yaw) {
     this._thing(items, {
-      kind: 'cop', x, y, z, height: 0.9, yaw, colour: 0x8a6a42,
-      pieces: [{ y: y + 0.5, hx: 0.9, hy: 0.05, hz: 0.24, mass: 26, colour: 0x8a6a42, spread: 0.6 }, { y: y + 0.8, hx: 0.9, hy: 0.2, hz: 0.04, mass: 16, colour: 0x8a6a42, spread: 0.9 }]
+      kind: 'cop', x, y, z, height: 0.9, yaw, mass: 45
     }, 0.9, 0.3, yaw, () => {
       M.colour(0x9a7748);
       for (const k of [-0.2, -0.03, 0.14]) M.box(x, z, yaw, -0.9, 0.9, y + 0.43, y + 0.48, k, k + 0.13, 'fblrtu', 0);
@@ -491,7 +483,8 @@ export class Props {
       let dirty = false;
       for (let i = 0; i < root.lenses.length; i++) {
         const l = root.lenses[i];
-        const st = l.light.state[l.group];
+        // knocked over, it has lost its cable
+        const st = l.item.gone ? 'off' : l.light.state[l.group];
         if (l.was === st) continue;
         l.was = st;
         const on = (l.k === 0 && st === 'red') || (l.k === 1 && st === 'yellow') || (l.k === 2 && st === 'green');

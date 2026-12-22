@@ -20,7 +20,8 @@ import { AddressBook } from './ui/search.js';
 
 import { createPlayerCar } from './vehicles/carModel.js';
 import { Vehicle } from './vehicles/vehicle.js';
-import { BodyDamage, scatterWreck } from './vehicles/damage.js';
+import { BodyDamage } from './vehicles/damage.js';
+import { Topple, toughness } from './world/topple.js';
 import { Traffic } from './vehicles/traffic.js';
 import { OnFoot } from './vehicles/onFoot.js';
 import { CARS } from './vehicles/catalog.js';
@@ -47,14 +48,14 @@ import { installTouchGuards } from './util/touchGuards.js';
 import { QUALITY, IS_TOUCH, PRESET, PRESET_LIVE } from './quality.js';
 import { Post } from './post.js';
 
-/** How fast you have to be going, in m/s, to take each thing out. */
-const NEED_SPEED = { cop: 3, lamba: 5, durak: 6, agac: 7, park: 8, bina: 22 };
+/** How fast you have to be going, in m/s, to go through a wall. */
+const WALL_SPEED = 22;
 /** Below going through, the speed at which a wall still loses a few bricks. */
 const CHIP_SPEED = 9;
 /** What is left of your speed once you have. */
-const TOLL = { cop: 0.98, lamba: 0.94, durak: 0.9, agac: 0.86, park: 0.76, bina: 0.42 };
-/** And what it costs your own bodywork, as a share of the speed you hit it at. */
-const DENT_TOLL = { cop: 0.2, lamba: 0.42, durak: 0.4, agac: 0.55, park: 0.62, bina: 0.38 };
+const WALL_TOLL = 0.42;
+/** What it costs your own bodywork, as a share of the speed you hit it at. */
+const DENT_TOLL = { cop: 0.16, lamba: 0.36, durak: 0.3, agac: 0.5, bina: 0.38 };
 /** How long the wreck lies there before you are given a car back. */
 const WRECK_TIME = 3.6;
 /** What a wreck asks of the physics: nothing, with the brakes on. */
@@ -186,7 +187,7 @@ class Game {
     this.skyEnv = new SkyEnv(this.scene, this.renderer);
     this.effects = new Effects(this.scene);
     this.traffic = new Traffic(this.world, this.scene);
-    this.traffic.rigid = this.rigid;
+    this._wireCrashes();
     this.traffic.props = city.props;
     this.scene.add(this.traffic.group);
     this.pedestrians = new PedestrianCrowd(this.network, this.ground, makeRng(4207));
@@ -287,6 +288,7 @@ class Game {
     // Loose objects: everything that gets knocked down lands in here.
     this.rigid = new RigidWorld(ground, this.scene);
     this.breakables = new Breakables(this.rigid);
+    this.breakables.onCar = (item, blow) => this.traffic?.struck.shunt(item, blow) ?? false;
     // Walls come apart as bricks, and the bricks get a pool of their own: a
     // hole is a couple of hundred of them, and they must not push the wreck
     // of a car out of the shared one.
@@ -328,7 +330,7 @@ class Game {
       this.rig?.addShake(Math.min(0.7, hard) * this.shakeScale);
 
       // dust: masonry throws up a cloud, a lamp post barely anything
-      const dust = { bina: 44, park: 12, agac: 16, durak: 9, lamba: 6, cop: 4 }[item.kind] ?? 8;
+      const dust = { bina: 44, park: 5, agac: 7, durak: 5, lamba: 3, cop: 2 }[item.kind] ?? 4;
       this.effects?.burst(
         blow?.x ?? item.x,
         (blow?.y ?? item.y) + 0.8,
@@ -341,11 +343,52 @@ class Game {
           lift: item.kind === 'bina' ? 4.5 : 2.4,
           size: item.kind === 'bina' ? 2.2 : 1.3,
           life: item.kind === 'bina' ? 2.2 : 1.2,
-          tint: item.kind === 'agac' ? [0.42, 0.55, 0.3] : [0.76, 0.73, 0.68]
+          tint: item.kind === 'agac' ? [0.52, 0.47, 0.38] : [0.76, 0.73, 0.68]
         }
       );
     };
     return this.breakables;
+  }
+
+  /** What a crash sounds, feels and looks like, whoever is in it. */
+  _wireCrashes() {
+    const cars = this.traffic.struck;
+    cars.breakables = this.breakables;
+    cars.effects = this.effects;
+    cars.needs = (item) => toughness(item).need * 1.1;
+    cars.others = () => (this.play?.race ? this.play.rivals.cars : null);
+    this.topple = new Topple(this.scene, this.world, this.rigid);
+    this.breakables.topple = this.topple;
+    const ear = (x, z) => {
+      const p = this.state === 'foot' ? this.onFoot.position : this.vehicle.position;
+      return Math.max(0, 1 - Math.hypot(x - p.x, z - p.z) / 70);
+    };
+    cars.onCrash = (vn, x, y, z, mine) => {
+      const v = this.vehicle;
+      if (mine) {
+        // read by the next frame, along with everything else that was hit
+        if (vn > 3.5) v.crash = Math.max(v.crash, Math.min(1, vn / 17));
+        else v.impact = Math.max(v.impact, vn / 14);
+      } else if (vn > 2) {
+        const k = Math.min(1, vn / 16) * ear(x, z);
+        if (k > 0.05) this.audio?.thud(k * 0.8);
+      }
+      if (vn > 5) this.effects?.burst(x, y - 0.1, z, 2 + vn * 0.25, { vx: mine ? v.velocity.x : 0, vz: mine ? v.velocity.z : 0, spread: 0.9, lift: 1, size: 0.55, life: 0.7, tint: [0.62, 0.6, 0.57] });
+    };
+    this.topple.onLand = (k, x, y, z, item) => {
+      const loud = k * ear(x, z);
+      if (loud > 0.05) this.audio?.thud(loud * 0.7);
+      this.effects?.burst(x, y, z, item.kind === 'agac' ? 10 : 5, { spread: 2.2, lift: 0.9, size: 1.1, life: 1.1, tint: [0.66, 0.62, 0.54] });
+    };
+  }
+
+  /** The player's car as something a loose bin can be hit by. */
+  _bumper() {
+    const v = this.vehicle;
+    const b = (this._bump ??= {});
+    b.x = v.position.x; b.y = v.position.y; b.z = v.position.z; b.yaw = v.yaw;
+    b.vx = v.velocity.x; b.vz = v.velocity.z; b.hw = v.spec.width / 2; b.hl = v.spec.length / 2; b.roof = v.spec.height ?? 1.4;
+    return b;
   }
 
   // ---------------------------------------------------------------- player
@@ -379,11 +422,12 @@ class Game {
       const item = box.brk;
       // What it takes to go through, and what it costs you. A lamp column is
       // barely there; a wall is a wall, and needs a proper run at it.
-      const need = NEED_SPEED[item.kind] ?? 5;
-      if (speed < need) {
+      const tough = toughness(item);
+      const wall = item.kind === 'bina';
+      if (speed < (wall ? WALL_SPEED : tough.need)) {
         // Too slow to go through a wall is not too slow to mark it: the
         // bricks the bumper met come out of the face, and the car stops.
-        if (item.kind === 'bina' && speed > CHIP_SPEED &&
+        if (wall && speed > CHIP_SPEED &&
           this.breakables.chip(item, { speed, vx: dx * speed, vz: dz * speed, x: px, z: pz })) {
           this.coop?.sendHit(item, { speed, vx: dx * speed, vz: dz * speed, x: px, z: pz }, true);
         }
@@ -394,14 +438,26 @@ class Game {
       })) return false;
       // everybody else in the room sees the same thing come down
       this.coop?.sendHit(item, { speed, vx: dx * speed, vz: dz * speed, x: px, z: pz }, false);
-      this.vehicle.velocity.multiplyScalar(TOLL[item.kind] ?? 0.9);
+      // it has to be brought up to speed, and that comes out of yours
+      const m = this.vehicle.spec.mass;
+      this.vehicle.velocity.multiplyScalar(wall ? WALL_TOLL : m / (m + tough.mass * 1.15));
       this.vehicle.impact = Math.max(this.vehicle.impact, Math.min(1, speed / 22));
       // It gave way, so it costs the car less than a wall would — but a
-      // column through the front of the bonnet still leaves the front of the
-      // bonnet somewhere else.
-      this.vehicle.addDent(px, pz, -dx, -dz, speed * (DENT_TOLL[item.kind] ?? 0.5));
+      // post across the front of the bonnet still leaves its print in it.
+      const thin = Math.min(box.hx, box.hz) < 0.45 && item.kind !== 'cop';
+      this.vehicle.addDent(thin ? box.cx : px, thin ? box.cz : pz, -dx, -dz, speed * (DENT_TOLL[item.kind] ?? 0.4), thin ? 0.14 : 0.6);
       return true;
     };
+    // another car: the two of them sort it out between themselves
+    this.vehicle.onCar = (box) => {
+      const item = box.brk;
+      const v = this.vehicle;
+      if (!this.traffic.struck.yields(box)) return false;
+      if (item && v.speed > 2) this.coop?.sendHit(item, { speed: v.speed, vx: v.velocity.x, vz: v.velocity.z, x: v.position.x, z: v.position.z }, false);
+      return true;
+    };
+    // ran into a tree and the tree won
+    this.vehicle.onStop = (item, speed, dx, dz) => { if (speed > 1.5) this.topple.shake(item, speed, dx, dz); };
     if (keepPlace && prev) {
       this.vehicle.position.copy(prev.position);
       this.vehicle.yaw = prev.yaw;
@@ -1167,18 +1223,14 @@ class Game {
    *
    * Dents are pushed in here rather than in the physics step because bending
    * a panel means walking a vertex buffer, and the solver has no business
-   * knowing what the car looks like. Two a frame is the cap: driving the
-   * length of a wall can raise a dozen contacts in one step and there is
-   * nothing to see in the last ten of them.
+   * knowing what the car looks like. Two a frame is the cap, and the rest
+   * wait their turn: nobody sees a fold arrive a frame late.
    */
   _updateDamage(dt) {
     const v = this.vehicle;
 
     if (v.dents.length) {
-      if (this.bodyDamage && !v.dead) {
-        for (const d of v.dents.slice(0, 2)) this.bodyDamage.dent(d);
-      }
-      v.dents.length = 0;
+      for (const d of v.dents.splice(0, 2)) this.bodyDamage?.press(d);
     }
 
     if (v.dead) {
@@ -1246,41 +1298,27 @@ class Game {
     this._wreckTimer = WRECK_TIME;
     this._smokeAcc = 0;
 
-    // what is left of it goes to the solver, and the car itself stops being
-    scatterWreck(this.rigid, v.spec, this.playerCar.paintMat.color.getHex(),
-      v.position, v.yaw, v.velocity);
-    this.playerCar.group.visible = false;
-    v.velocity.multiplyScalar(0.1);
-
-    this.audio.explode(1);
-    this.rig.addShake(1.35 * this.shakeScale);
-    const p = v.position;
-    this.effects?.blast(p.x, p.y + 0.7, p.z, 1.15);
+    this.audio.crash(1, 'park');
+    this.rig.addShake(1.1 * this.shakeScale);
     this.hud.showToast('Araç hurdaya çıktı', 2.6);
   }
 
   /** A fresh one, straightened out, back on the road. */
   _reviveCar() {
     const v = this.vehicle;
-    v.dead = false;
-    v.damage = 0;
-    v.dents.length = 0;
+    v.mend();
     this._wreckTimer = 0;
     this.bodyDamage?.repair();
-    this.playerCar.group.visible = true;
     this._placeOnRoad(v.position.x, v.position.z, v.yaw);
     this.rig.snapTo(v);
     this.hud.showToast('Yeni araç geldi', 2);
   }
 
-  /** Panel-beats whatever is left of it without waiting for the explosion. */
+  /** Panel-beats whatever is left of it without waiting for a new one. */
   _repairCar() {
-    this.vehicle.damage = 0;
-    this.vehicle.dead = false;
-    this.vehicle.dents.length = 0;
+    this.vehicle.mend();
     this._wreckTimer = 0;
     this.bodyDamage?.repair();
-    if (this.playerCar) this.playerCar.group.visible = true;
   }
 
   /** The street under the player, or the last one they were on. */
@@ -1545,6 +1583,7 @@ class Game {
       this.city.update(focus.x, focus.z, onFoot ? 0 : v.x, onFoot ? 0 : v.z, this.streamBudget, this.clockTime);
       this.pedestrians.update(dt, this.clockTime, focus, driving ? this.vehicle : null);
       this.effects.update(dt);
+      this.topple.update(dt, this._bumper());
       this.rigid.update(dt, focus);
       this.brickRubble.update(dt, focus);
       this.apartmentDetail.update(focus.x, focus.z, dt);

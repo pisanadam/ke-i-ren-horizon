@@ -3,17 +3,10 @@ import { buildCarParts, CAR_MATERIALS } from './carModel.js';
 import { CAR_BY_ID, TRAFFIC_MIX, TRAFFIC_COLOURS } from './catalog.js';
 import { makeRng, clamp, damp, randRange } from '../util/math.js';
 import { QUALITY } from '../quality.js';
-import { scatterWreck } from './damage.js';
+import { StruckCars } from './struck.js';
 
 const MAX_AGENTS = QUALITY.trafficAgents;
 
-/**
- * Closing speed, in metres a second, past which a struck car leaves the road
- * instead of being nudged aside. About 32 km/h — brisk enough that ordinary
- * jostling in traffic still just shoves, but a proper run at one launches it.
- */
-const FLING_SPEED = 9;
-const SHATTER_SPEED = 23;
 const SPAWN_MIN = 65;
 /**
  * Past this the glass, the lamps and the wheels come off a traffic car.
@@ -33,8 +26,9 @@ const DESPAWN = QUALITY.trafficSpawnMax + 100;
 
 /**
  * Background traffic. Agents are kinematic: they ride the road graph, keep to
- * the right, queue behind each other, obey the signals and get shoved around
- * when the player hits them.
+ * the right, queue behind each other and obey the signals. One that is hit
+ * leaves its rails and becomes a real car (`struck.js`) until it has stopped
+ * rolling and, if it still can, driven off.
  */
 export class Traffic {
   constructor(world, scene) {
@@ -52,10 +46,13 @@ export class Traffic {
         active: false, type: 0, colour: new THREE.Color(0xffffff),
         edge: null, forward: true, s: 0, lane: 0, laneOffset: 0,
         speed: 0, desired: 12, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
-        nudgeX: 0, nudgeZ: 0, wheelSpin: 0, stopped: 0, honkCooldown: 0,
-        body: null, flungFor: 0
+        nudgeX: 0, nudgeZ: 0, twist: 0, dodge: 0, stuck: 0, wheelSpin: 0,
+        /** The real car it has become, once something has driven into it. */
+        struck: null
       });
     }
+    /** Every car that has been hit, parked or moving. */
+    this.struck = new StruckCars(scene, world, this);
   }
 
   _buildMeshes() {
@@ -99,7 +96,7 @@ export class Traffic {
       const detailFar = parts.detail ? new THREE.InstancedMesh(parts.detail, detailMat, MAX_AGENTS) : null;
       const glass = parts.glass ? new THREE.InstancedMesh(parts.glass, glassMat, MAX_AGENTS + MAX_PARKED) : null;
       const glow = parts.glow ? new THREE.InstancedMesh(parts.glow, this.glowMaterial, MAX_AGENTS + MAX_PARKED) : null;
-      const wheels = new THREE.InstancedMesh(parts.wheel, detailMat, (MAX_AGENTS + MAX_PARKED) * 4);
+      const wheels = new THREE.InstancedMesh(parts.wheel, detailMat, (MAX_AGENTS + MAX_PARKED + 16) * 4);
 
       for (const m of [paint, detail, glass, glow, wheels]) {
         if (!m) continue;
@@ -196,9 +193,6 @@ export class Traffic {
 
       const lane = this._laneFor(edge);
       agent.active = true;
-      agent.body = null;
-      agent.flungFor = 0;
-      agent.quat = null;
       agent.type = this._pickType();
       agent.colour.setHex(TRAFFIC_COLOURS[Math.floor(this.rng() * TRAFFIC_COLOURS.length)]);
       agent.edge = edge;
@@ -208,9 +202,8 @@ export class Traffic {
       agent.laneOffset = lane.offset;
       agent.desired = edge.speed * randRange(this.rng, 0.82, 1.12);
       agent.speed = agent.desired * 0.7;
-      agent.nudgeX = 0;
-      agent.nudgeZ = 0;
-      agent.stopped = 0;
+      agent.nudgeX = agent.nudgeZ = agent.twist = 0;
+      agent.dodge = agent.stuck = 0;
       agent.y = this._probe.y;
       this._place(agent);
       return true;
@@ -223,9 +216,10 @@ export class Traffic {
     // right of travel = heading x up, so cars keep to the right like in Turkey
     const rx = -p.dz;
     const rz = p.dx;
-    agent.x = p.x + rx * agent.laneOffset + agent.nudgeX;
-    agent.z = p.z + rz * agent.laneOffset + agent.nudgeZ;
-    agent.yaw = Math.atan2(p.dx, p.dz);
+    const off = agent.laneOffset + agent.dodge;
+    agent.x = p.x + rx * off + agent.nudgeX;
+    agent.z = p.z + rz * off + agent.nudgeZ;
+    agent.yaw = Math.atan2(p.dx, p.dz) + agent.twist;
     const spec = this.types[agent.type].spec;
     const fwdX = Math.sin(agent.yaw);
     const fwdZ = Math.cos(agent.yaw);
@@ -306,7 +300,10 @@ export class Traffic {
   /** Closes the streets for a race: nobody but the field is out there. */
   setClosed(on) {
     this.closed = on;
-    if (on) for (const a of this.agents) if (a.active) this._retire(a);
+    if (!on) return;
+    for (const a of this.agents) if (a.active) this._retire(a);
+    // and the marshals have cleared away what was lying in it
+    this.struck.clear();
   }
 
   update(dt, playerVehicle) {
@@ -329,7 +326,7 @@ export class Traffic {
         if (over <= 0) break;
         if (!a.active) continue;
         if (Math.hypot(a.x - player.x, a.z - player.z) < 120) continue;
-        if (a.body) continue;              // let a wreck finish falling
+        if (a.struck) continue;            // nobody tows a wreck in front of you
         a.active = false;
         over--;
         live--;
@@ -345,12 +342,8 @@ export class Traffic {
     for (const a of this.agents) {
       if (!a.active) continue;
 
-      // A car that has been hit hard is no longer driving anywhere: it is a
-      // rigid body now, and it stays one until it has stopped rolling.
-      if (a.body) {
-        this._followBody(a, dt);
-        continue;
-      }
+      // a car that has been hit is not driving anywhere
+      if (a.struck && !a.struck.riding) continue;
 
       let target = a.desired;
 
@@ -383,9 +376,41 @@ export class Traffic {
         if (along <= 0.5 || along > gapNeeded + 8) continue;
         const side = Math.abs(dx * aheadZ - dz * aheadX);
         if (side > 2.4) continue;
+        // a wreck is something to steer round, not to queue behind
+        if (b.struck && !b.struck.riding) continue;
         const t = clamp((along - 5.2) / gapNeeded, 0, 1);
         target = Math.min(target, b.speed * t + (t > 0.85 ? 1.5 : 0));
       }
+
+      // round whatever is lying in the road, if there is room to
+      let around = 0;
+      for (const w of this.struck.cars) {
+        if (w.riding) continue;
+        const dx = w.x - a.x;
+        const dz = w.z - a.z;
+        const along = dx * aheadX + dz * aheadZ;
+        if (along < -7 || along > gapNeeded + 12 || Math.abs(w.y - a.y) > 3) continue;
+        const right = dz * aheadX - dx * aheadZ;
+        const mine = right + a.dodge;               // measured from its own lane
+        const clear = 1.35 + w.ext.l + (Math.abs(w.fx * aheadZ - w.fz * aheadX) > 0.5 ? 1.2 : 0);
+        if (Math.abs(mine) < clear) {
+          // past it on the left, on the right if that is the shorter way
+          const room = a.edge.width * 0.5 - 1.1;
+          const left = mine - clear;
+          const rightward = mine + clear;
+          const ok = (d) => Math.abs(a.laneOffset + d) < room;
+          if (ok(left) && (!ok(rightward) || -left < rightward + 0.8)) around = left;
+          else if (ok(rightward)) around = rightward;
+        }
+        if (along > 0.5 && Math.abs(right) < clear - 0.25) {
+          const t = clamp((along - 5.6) / gapNeeded, 0, 1);
+          target = Math.min(target, 12 * t * t);
+          // creeping out from behind it
+          if (around && Math.abs(a.dodge - around) > 0.3 && along > 5.2) target = Math.max(target, 1.4);
+        }
+      }
+      a.dodge += clamp(around - a.dodge, -1, 1) * Math.min(1, dt * 0.35 * Math.max(0, Math.min(4, a.speed)));
+      if (Math.abs(a.dodge) > 0.4) target = Math.min(target, 6);
 
       // and behind the player
       {
@@ -403,6 +428,9 @@ export class Traffic {
       const accel = target > a.speed ? 3.0 : 7.0;
       a.speed = damp(a.speed, target, accel * 0.55, dt);
       if (a.speed < 0.05) a.speed = 0;
+      // stuck behind a crash with no way round: gone, once nobody is looking
+      a.stuck = a.speed < 0.3 ? a.stuck + dt : 0;
+      if (a.stuck > 40 && Math.hypot(a.x - player.x, a.z - player.z) > 70) { this._retire(a); continue; }
 
       a.s += a.speed * dt;
       a.wheelSpin += (a.speed / (0.32 * Math.PI * 2)) * dt * 6.0;
@@ -413,143 +441,49 @@ export class Traffic {
         if (!a.active) continue;
       }
 
-      a.nudgeX = damp(a.nudgeX, 0, 1.6, dt);
-      a.nudgeZ = damp(a.nudgeZ, 0, 1.6, dt);
+      if (a.nudgeX || a.nudgeZ || a.twist) {
+        // back into its lane as it picks up speed, the way it would be steered
+        const k = Math.min(1.3, a.speed * 0.16);
+        a.nudgeX = damp(a.nudgeX, 0, k, dt);
+        a.nudgeZ = damp(a.nudgeZ, 0, k, dt);
+        a.twist = damp(a.twist, 0, k * 1.3, dt);
+      }
       this._place(a);
     }
 
-    this._collidePlayer(dt, playerVehicle);
+    this.struck.update(dt, playerVehicle);
     this._render(player?.position ?? player);
   }
 
   /**
-   * Sends a car flying.
-   *
-   * The agent stops driving and hands itself to the rigid-body solver: from
-   * here on its position and its full orientation come from the physics, so
-   * it can leave the ground, roll over and end up on its roof.
+   * A car that was only knocked finds its lane again and drives on from where
+   * it was left. Says no when that is nowhere near a lane.
    */
-  fling(a, vx, vy, vz, spin) {
-    if (!this.rigid || a.body) return;
-    const spec = this.types[a.type].spec;
-    const b = this.rigid.spawn({
-      x: a.x, y: a.y + spec.wheelRadius + 0.35, z: a.z,
-      hx: spec.width * 0.5, hy: (spec.bodyHeight + spec.cabinHeight) * 0.5, hz: spec.length * 0.5,
-      yaw: a.yaw,
-      mass: spec.mass,
-      restitution: 0.14,
-      friction: 0.72,
-      render: false,          // the car's own mesh is drawn from this body
-      vx, vy, vz,
-      sx: spin.x, sy: spin.y, sz: spin.z
-    });
-    a.body = b;
-    a.flungFor = 0;
-    a.speed = 0;
-    a.stopped = 99;
-  }
-
-  /** Reads a flung car's transform back out of the solver. */
-  _followBody(a, dt) {
-    const b = a.body;
-    a.flungFor += dt;
-    if (!b.alive) { a.active = false; a.body = null; return; }
-    a.x = b.pos.x;
-    a.y = b.pos.y - (this.types[a.type].spec.wheelRadius + 0.35);
-    a.z = b.pos.z;
-    a.quat = b.quat;
-    a.wheelSpin += dt * 2.4;
-    // once it has come to rest it just lies there; after a while it is cleared
-    if (a.flungFor > 26) { b.alive = false; a.active = false; a.body = null; }
-  }
-
-  /** Player-vs-traffic contact: shoves both parties apart. */
-  _collidePlayer(dt, pv) {
-    const spec = pv.spec;
-    const pFwdX = Math.sin(pv.yaw);
-    const pFwdZ = Math.cos(pv.yaw);
-
-    for (const a of this.agents) {
-      if (!a.active || a.body) continue;
-      const dx = a.x - pv.position.x;
-      const dz = a.z - pv.position.z;
-      const rough = Math.hypot(dx, dz);
-      if (rough > 9) continue;
-
-      const other = this.types[a.type].spec;
-      const aFwdX = Math.sin(a.yaw);
-      const aFwdZ = Math.cos(a.yaw);
-
-      // two circles per car along its length
-      const pR = spec.width * 0.5;
-      const oR = other.width * 0.5;
-      for (const ps of [0.28, -0.28]) {
-        for (const os of [0.28, -0.28]) {
-          const px = pv.position.x + pFwdX * spec.length * ps;
-          const pz = pv.position.z + pFwdZ * spec.length * ps;
-          const ox = a.x + aFwdX * other.length * os;
-          const oz = a.z + aFwdZ * other.length * os;
-          let nx = ox - px;
-          let nz = oz - pz;
-          const d = Math.hypot(nx, nz);
-          const minD = pR + oR;
-          if (d >= minD || d < 1e-4) continue;
-          nx /= d;
-          nz /= d;
-          const push = minD - d;
-
-          const massRatio = clamp(other.mass / (other.mass + spec.mass), 0.15, 0.85);
-          pv.position.x -= nx * push * massRatio;
-          pv.position.z -= nz * push * massRatio;
-          a.nudgeX += nx * push * (1 - massRatio);
-          a.nudgeZ += nz * push * (1 - massRatio);
-
-          const vn = pv.velocity.x * nx + pv.velocity.z * nz;
-          if (vn > 0) {
-            pv.velocity.x -= nx * vn * 1.25 * massRatio;
-            pv.velocity.z -= nz * vn * 1.25 * massRatio;
-            pv.yawRate *= 0.75;
-            pv.impact = Math.max(pv.impact, Math.min(1, vn / 10));
-            a.speed = Math.max(0, a.speed - vn * 0.35);
-            a.stopped = 0.9;
-
-            // Past a real closing speed it stops being a shove. The struck
-            // car takes the momentum it is due — the lighter it is against
-            // what hit it, the further it goes — and leaves the road.
-            if (vn > FLING_SPEED && !a.body) {
-              const share = (2 * spec.mass) / (spec.mass + other.mass);
-              const push = vn * share * 0.85;
-              // hitting off-centre is what makes it spin rather than slide
-              const lever = ((ox - a.x) * aFwdX + (oz - a.z) * aFwdZ) / Math.max(1, other.length);
-              const side = ((ox - a.x) * -aFwdZ + (oz - a.z) * aFwdX) / Math.max(1, other.width);
-              pv.crash = Math.max(pv.crash ?? 0, Math.min(1, vn / 16));
-              if (vn > SHATTER_SPEED && this.rigid) {
-                scatterWreck(
-                  this.rigid, other, a.colour.getHex(),
-                  { x: a.x, y: a.y, z: a.z }, a.yaw,
-                  { x: nx * push, z: nz * push }
-                );
-                a.active = false;
-                pv.addDent(px, pz, -nx, -nz, vn * 0.72);
-                return;
-              }
-              this.fling(
-                a,
-                nx * push,
-                Math.min(7.5, vn * 0.3),
-                nz * push,
-                {
-                  x: (nz * push) * 0.16 * (1 - Math.abs(lever)),
-                  y: -lever * push * 0.5 - side * push * 0.25,
-                  z: (-nx * push) * 0.16 * (1 - Math.abs(lever))
-                }
-              );
-            }
-          }
-        }
-      }
-      if (a.stopped > 0) a.stopped -= dt;
+  rejoin(a, s) {
+    const net = this.world.network;
+    const p = this._probe;
+    let best = -1;
+    let bd = 25;
+    for (let d = -24; d <= 24; d += 1) {
+      const at = a.s + d;
+      if (at < 1 || at > a.edge.length - 1) continue;
+      net.pointAlong(a.edge, at, a.forward, p);
+      const q = (p.x - s.x) ** 2 + (p.z - s.z) ** 2;
+      if (q < bd) { bd = q; best = at; }
     }
+    if (best < 0 || this.closed) return false;
+    net.pointAlong(a.edge, best, a.forward, p);
+    const yaw = Math.atan2(p.dx, p.dz);
+    const twist = Math.atan2(Math.sin(s.yaw - yaw), Math.cos(s.yaw - yaw));
+    if (Math.abs(twist) > 1.1) return false;
+    a.s = best;
+    a.dodge = a.stuck = 0;
+    a.twist = twist;
+    a.nudgeX = s.x - (p.x - p.dz * a.laneOffset);
+    a.nudgeZ = s.z - (p.z + p.dx * a.laneOffset);
+    a.speed = 0;
+    this._place(a);
+    return true;
   }
 
   /**
@@ -579,19 +513,14 @@ export class Traffic {
 
     const pose = (a) => {
       dummy.position.set(a.x, a.y, a.z);
-      if (a.body) {
-        // a car in the air is not upright, so it needs the whole rotation
-        dummy.quaternion.copy(a.body.quat);
-      } else {
-        dummy.rotation.set(a.pitch ?? 0, a.yaw, a.roll ?? 0, 'YXZ');
-      }
+      dummy.rotation.set(a.pitch ?? 0, a.yaw, a.roll ?? 0, 'YXZ');
       dummy.scale.setScalar(1);
       dummy.updateMatrix();
     };
 
     // ---- close enough to look at: everything, and a shadow -------------
     for (const a of this.agents) {
-      if (!a.active) continue;
+      if (!a.active || a.struck) continue;
       const dx = a.x - fx;
       const dz = a.z - fz;
       if (dx * dx + dz * dz > near2) continue;
@@ -641,9 +570,12 @@ export class Traffic {
       }
     }
 
+    // ---- the ones with dents have bodies of their own, but the same wheels
+    for (const c of this.struck.cars) for (const w of c.wheels) c.type.wheels.setMatrixAt(c.type.wheelCursor++, w.matrix);
+
     // ---- down the street: body and trim, no shadow ---------------------
     for (const a of this.agents) {
-      if (!a.active) continue;
+      if (!a.active || a.struck) continue;
       const dx = a.x - fx;
       const dz = a.z - fz;
       const d2 = dx * dx + dz * dz;
@@ -663,7 +595,7 @@ export class Traffic {
 
     // ---- and the far end of the district: a shape and a colour ---------
     for (const a of this.agents) {
-      if (!a.active) continue;
+      if (!a.active || a.struck) continue;
       const dx = a.x - fx;
       const dz = a.z - fz;
       if (dx * dx + dz * dz <= mid2) continue;
@@ -695,9 +627,9 @@ export class Traffic {
     }
   }
 
-  /** Takes an agent off the road, returning its body to the pool if it has one. */
+  /** Takes an agent off the road, and its dented bodywork with it. */
   _retire(a) {
-    if (a.body) { a.body.alive = false; a.body = null; }
+    if (a.struck) this.struck.release(a.struck);
     a.active = false;
   }
 

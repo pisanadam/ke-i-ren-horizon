@@ -22,7 +22,7 @@ import { makeRng } from '../util/math.js';
  * nearest first, inside a fixed time budget.
  *
  * Walls that have been struck are respected: nothing is hung over a stretch
- * of wall that has turned into bricks, so a sill never floats over a hole.
+ * of wall that has lost bricks, so a sill never floats over a hole.
  */
 
 const SILL = 0xdcd8d0;
@@ -328,8 +328,11 @@ export function buildBlock(item) {
       bandTop = (struck.baseY ?? 0) + struck.bandH;
       // the band wall can be a little wider than the body (shops): shift
       const shift = (m.span - span) / 2;
+      // only where bricks are really missing: the rest is as it was
+      const open = new Uint8Array(m.cols);
+      for (const row of m.byRow) for (const b of row) if (!b.alive) open[Math.min(m.cols - 1, Math.floor(b.u / m.cw))] = 1;
       for (let c = 0; c < m.cols; c++) {
-        if (m.colOn[c]) holes.push([c * m.cw - shift - 0.15, (c + 1) * m.cw - shift + 0.15]);
+        if (open[c]) holes.push([c * m.cw - shift - 0.15, (c + 1) * m.cw - shift + 0.15]);
       }
     }
     const blocked = (u0, u1, y0) =>

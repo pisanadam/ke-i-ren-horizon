@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CARS } from '../vehicles/catalog.js';
 import { createPlayerCar } from '../vehicles/carModel.js';
+import { BodyDamage, crushDepth } from '../vehicles/damage.js';
 import { power } from './profile.js';
 import { clamp, damp, makeRng } from '../util/math.js';
 
@@ -50,7 +51,8 @@ export class Rivals {
       this.cars.push({
         name: who[i][0], skill: who[i][2] * (0.86 + level * 0.16), spec, car, colour: who[i][1],
         s: 24 + (Math.ceil(count / 2) - row) * 8.5 - (i % 2) * 3.4, lane: side, want: side, v: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, spin: 0,
-        top: spec.topSpeed, pull: Math.min(13, (spec.power / spec.mass) * 0.92), grip: spec.grip, time: 0, done: false, mood: rng() * 9
+        top: spec.topSpeed, pull: Math.min(13, (spec.power / spec.mass) * 0.92), grip: spec.grip, time: 0, done: false, mood: rng() * 9,
+        body: new BodyDamage(car), dent(d) { this.body.press(d); }
       });
     }
     for (const c of this.cars) { this._place(c, 0); c.y = this.ground.heightAt(c.x, c.z, this._p.y + 0.6); this._draw(c, 1); }
@@ -58,6 +60,7 @@ export class Rivals {
 
   clear() {
     for (const c of this.cars) {
+      c.body.gone = true;
       this.scene.remove(c.car.group);
       c.car.group.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
     }
@@ -185,7 +188,19 @@ export class Rivals {
     c.px += nx * rel * 0.05;
     c.pz += nz * rel * 0.05;
     c.v = Math.max(0, c.v + (nx * p.dx + nz * p.dz) * rel * 0.5);
-    if (rel > 3 && dt) this.onBump?.(Math.min(1, rel / 18));
+    if (rel <= 3 || !dt) return;
+    this.onBump?.(Math.min(1, rel / 18));
+    // and both of them carry the mark of it
+    const cx = v.position.x + dx * 0.5;
+    const cz = v.position.z + dz * 0.5;
+    v.addDent(cx, cz, -nx, -nz, rel * 0.55, 0.45);
+    const lx = Math.cos(c.yaw); const lz = -Math.sin(c.yaw);
+    const gx = Math.sin(c.yaw); const gz = Math.cos(c.yaw);
+    const px = cx - c.x; const pz = cz - c.z;
+    c.dent({
+      x: px * lx + pz * lz, z: px * gx + pz * gz, dx: nx * lx + nz * lz, dz: nx * gx + nz * gz,
+      depth: Math.min(0.3, crushDepth(c.spec.mass, rel * 0.5)), w: 0.4, lo: 0.1, hi: 0.95
+    });
   }
 
   _draw(c, dt) {

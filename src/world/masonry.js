@@ -90,7 +90,8 @@ ${PANE_GLSL}` : 'varying float vFade;'}`)
 vec4 skin = texture2D(map, vMapUv);
 float pane = smoothstep(0.72, 0.95, skin.a);
 vec3 paneGlow;
-vec4 look = paneLook(vMapUv * 4.0, vTint.w, uShop, paneGlow);
+// (a varying is never quite the whole number it was sent as)
+vec4 look = paneLook(vMapUv * 4.0, floor(vTint.w + 0.5), uShop, paneGlow);
 diffuseColor.rgb = skin.rgb * mix(vec3(1.0), vTint.rgb, 1.0 - smoothstep(0.12, 0.4, skin.a)) * mix(0.62, 1.0, vSky);
 diffuseColor.rgb = mix(diffuseColor.rgb, mix(look.rgb, skin.rgb * 0.55, uShop), pane);
 diffuseColor.a = 1.0;` : anchor}
@@ -125,7 +126,10 @@ float brickOuter = step(0.4995, vBrick.z);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, 0.07, pane * brickOuter);')
         .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance = (paneGlow * pane * 1.5
-  + skin.rgb * step(0.56, skin.a) * step(skin.a, 0.7) * uNight * 1.6 * uShop) * brickOuter;`);
+  + skin.rgb * step(0.56, skin.a) * step(skin.a, 0.7) * uNight * 1.6 * uShop) * brickOuter;`)
+        .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+material.specularColor = mix(material.specularColor, vec3(0.13, 0.145, 0.16), pane * brickOuter);
+material.specularColorBlended = mix(material.specularColorBlended, vec3(0.13, 0.145, 0.16), pane * brickOuter);`);
     }
   };
   material.userData.shop = { value: 0 };

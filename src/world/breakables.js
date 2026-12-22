@@ -1,18 +1,20 @@
 import * as THREE from 'three';
 
 /**
- * Things that come apart when you hit them.
+ * Things that give when you hit them.
  *
  * The street furniture is merged into a handful of big static meshes, which
  * is what keeps a city this size drawing in a few hundred calls — so a lamp
- * post is not an object that can simply be removed. What it *is* is a known
- * run of vertices inside one of those meshes. Breaking one collapses its
- * vertices onto a point (they vanish, the draw call is untouched), takes its
- * collider out of the world, and hands the same shape to the rigid-body pool
- * as loose pieces that fall, bounce and roll.
+ * post is not an object that can simply be moved. What it *is* is a known run
+ * of vertices inside one of those meshes, or one instance among many. This is
+ * the register of them all: what stands where, how it is drawn and which
+ * collider is its. Knocking something over takes the collider out of the
+ * world and hands the thing itself, whole, to whoever knows how it falls —
+ * `topple.js` for posts, trees and bins, `struck.js` for parked cars. Walls
+ * are the exception: they come apart brick by brick (`masonry.js`).
  *
- * Only the touched slice of the vertex buffer is re-uploaded, so shearing a
- * column off at 90 km/h costs a few kilobytes rather than the whole mesh.
+ * Only the touched slice of the vertex buffer is re-uploaded, so felling a
+ * post at 90 km/h costs a few kilobytes rather than the whole mesh.
  */
 
 const CELL = 24;
@@ -27,6 +29,10 @@ export class Breakables {
     this.cells = new Map();
     this.broken = 0;
     this.masonry = null;
+    /** Posts, trees and bins go over in here. */
+    this.topple = null;
+    /** Parked cars become real ones: `(item, blow) => boolean`. */
+    this.onCar = () => false;
     this.onBreak = () => {};
   }
 
@@ -67,6 +73,7 @@ export class Breakables {
     this.count--;
     if (item.box) item.box.brk = null;
     this.onRemove?.(item);
+    if (item.topple) this.topple?.forget(item);
     if (item.walls) this.masonry?.release(item);
     for (const root of item.rooms || []) {
       root.removeFromParent();
@@ -123,13 +130,20 @@ export class Breakables {
     // its own, leaving a hole to drive through and the rest standing.
     if (item.walls) return this._breach(item, blow);
 
-    item.gone = true;
+    if (item.kind === 'park') {
+      if (!this.onCar(item, blow)) return false;
+    } else {
+      item.gone = true;
+      if (item.box) item.box.solid = false;
+      if (this.topple) {
+        item.hide = () => this._hide(item, item.start, item.count);
+        this.topple.fell(item, blow);
+      } else {
+        this._hide(item, item.start, item.count);
+        this._hideInstances(item);
+      }
+    }
     this.broken++;
-    if (item.box) item.box.solid = false;
-
-    this._hide(item, item.start, item.count);
-    this._hideInstances(item);
-    this._scatter(item, blow);
     this.onBreak(item, blow);
     return true;
   }
@@ -160,7 +174,7 @@ export class Breakables {
     const span = face < 2 ? wall.hw * 2 : wall.hd * 2;
     const k = Math.max(0, Math.min(1, ((blow?.speed ?? 0) - 9) / 13));
     const res = this.masonry.strike(item, wall, t * span, blow, {
-      rx: 0.35 + k * 0.75, ry: 0.3 + k * 0.6, yc: 0.55
+      rx: 0.26 + k * 0.3, ry: 0.2 + k * 0.2, yc: 0.5
     });
     if (!res || !res.removed) return false;
     this.onWallChanged?.(item);
@@ -402,7 +416,7 @@ export class Breakables {
     }
   }
 
-  /** Hands the pieces to the rigid-body pool. */
+  /** Rubble off a wall, handed to the rigid-body pool. */
   _scatter(item, blow) {
     const rigid = this.rigid;
     if (!rigid) return;
@@ -410,7 +424,7 @@ export class Breakables {
     const vz = blow?.vz ?? 0;
     const speed = blow?.speed ?? 6;
     const kick = Math.min(1.35, speed / 18);
-    const pieces = item.pieces || makePieces(item);
+    const pieces = wallPieces(item);
 
     // one shared tumble, so the wreck leaves as a wreck and only comes apart
     // when it lands — pieces given independent spins fly off like confetti
@@ -455,40 +469,8 @@ export class Breakables {
   }
 }
 
-function makePieces(item) {
-  if (item.kind === 'park') return carPieces(item);
-  if (item.kind === 'agac') return treePieces(item);
-  if (item.kind === 'bina') return wallPieces(item);
-  return columnPieces(item);
-}
-
-/** A tree: the trunk snaps, the crown comes down in pieces. */
-export function treePieces(item) {
-  const s = item.scale ?? 1;
-  const pieces = [];
-  const trunkH = 3.0 * s;
-  for (let i = 0; i < 2; i++) {
-    pieces.push({
-      y: item.y + trunkH * (0.25 + i * 0.5),
-      hx: 0.2 * s, hy: trunkH * 0.24, hz: 0.2 * s,
-      mass: 90, colour: 0x5c4632, spread: 0.4, restitution: 0.08
-    });
-  }
-  const leaf = item.leaf ?? 0x4f7a37;
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2;
-    pieces.push({
-      y: item.y + (3.6 + Math.random() * 0.9) * s,
-      dx: Math.cos(a) * 1.1 * s, dz: Math.sin(a) * 1.1 * s,
-      hx: 0.85 * s, hy: 0.62 * s, hz: 0.85 * s,
-      mass: 40, colour: leaf, spread: 1.1, restitution: 0.05, friction: 0.9
-    });
-  }
-  return pieces;
-}
-
 /** Masonry off a breached wall. */
-export function wallPieces(item) {
+function wallPieces(item) {
   const pieces = [];
   // a mix: a few slabs off the edge of the hole and a lot of small rubble
   for (let i = 0; i < 4; i++) {
@@ -515,53 +497,6 @@ export function wallPieces(item) {
       mass: 25 + Math.random() * 60,
       colour: item.colour ?? 0xb9b3a6,
       spread: 1.8, restitution: 0.2, friction: 0.8
-    });
-  }
-  return pieces;
-}
-
-/** The pieces a lamp or signal column breaks into. */
-export function columnPieces(item) {
-  const height = item.height || 7;
-  const colour = item.colour ?? 0x545a60;
-  const parts = 3;
-  const seg = height / parts;
-  const pieces = [];
-  for (let i = 0; i < parts; i++) {
-    pieces.push({
-      y: item.y + seg * (i + 0.5),
-      hx: 0.12, hy: seg * 0.46, hz: 0.12,
-      mass: 26 + i * 4,
-      colour,
-      spread: 0.35
-    });
-  }
-  // the head or the signal box, thrown clear
-  pieces.push({
-    y: item.y + height + 0.05, dx: 0.25, dz: 0.15,
-    hx: 0.3, hy: 0.1, hz: 0.18,
-    mass: 9, colour: item.headColour ?? colour, restitution: 0.3, spread: 1
-  });
-  return pieces;
-}
-
-/**
- * A parked car coming apart. The shell keeps the car's own colour so what
- * cartwheels down the road still reads as the car that was standing there.
- */
-export function carPieces(item) {
-  const c = item.colour ?? 0x8a8f96;
-  const y = item.y;
-  const pieces = [
-    { y: y + 0.62, hx: 0.9, hy: 0.36, hz: 2.2, mass: 780, colour: c, spread: 0.25, shape: 'panel' },
-    { y: y + 1.28, dz: -0.2, hx: 0.78, hy: 0.31, hz: 1.1, mass: 210, colour: c, spread: 0.6, shape: 'panel' },
-    { y: y + 1.36, dz: -0.2, hx: 0.8, hy: 0.21, hz: 1.05, mass: 60, colour: 0x2b3a48, spread: 1.1, shape: 'glass' }
-  ];
-  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
-    pieces.push({
-      y: y + 0.32, dx: sx * 0.86, dz: sz * 1.4,
-      hx: 0.11, hy: 0.32, hz: 0.32,
-      mass: 24, colour: 0x14161a, spread: 0.9, restitution: 0.32, shape: 'wheel'
     });
   }
   return pieces;

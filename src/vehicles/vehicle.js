@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, damp, wrapAngle, sign } from '../util/math.js';
 import { MAP } from '../world/mapData.js';
+import { crushDepth } from './damage.js';
 
 const G = 9.81;
 
@@ -35,10 +36,12 @@ export class Vehicle {
     this.impact = 0;
     /** Set when something was actually destroyed, so the sound can differ. */
     this.crash = 0;
-    /** How wrecked the shell is, 0 to 1. At 1 the car comes apart. */
+    /** How wrecked the shell is, 0 to 1. At 1 the car will not go on. */
     this.damage = 0;
     /** Dents waiting to be pushed into the body, in the car's own frame. */
     this.dents = [];
+    /** Metres folded away at the front, the back and either side. */
+    this.crush = { f: 0, b: 0, l: 0, r: 0 };
     this.dead = false;
     this.airborne = false;
     this.verticalVel = 0;
@@ -78,27 +81,51 @@ export class Vehicle {
    * @param {number} px @param {number} pz where the car was touched, in world
    * @param {number} nx @param {number} nz surface normal pointing at the car
    * @param {number} severity closing speed in m/s
+   * @param {number} [w] half the width of what was hit: a pole is narrow
+   * @returns {number} how much shorter the car is for it, metres
    */
-  addDent(px, pz, nx, nz, severity) {
-    // A shunt costs you paint before it costs you the car. The curve is steep
-    // on purpose: town speeds mark it, and a proper motorway hit finishes it.
-    const over = severity - 4;
-    if (over > 0) {
-      this.damage = Math.min(1, this.damage + Math.pow(over / 60, 1.7));
-    }
-    if (severity < 5.5 || this.dents.length >= 8) return;
+  addDent(px, pz, nx, nz, severity, w = 0.7) {
+    this.hurt(severity);
+    if (severity < 3.5 || this.dents.length >= 8) return 0;
     const rx = px - this.position.x;
     const rz = pz - this.position.z;
     // The panel is pushed the way the obstacle shoves, which is the way the
     // normal points and the opposite of the way the car was going: drive into
     // a wall and the nose folds back into the car, not out through the front.
+    const dx = -(nx * this._right.x + nz * this._right.z);
+    const dz = nx * this._fwd.x + nz * this._fwd.z;
+    const face = Math.abs(dz) > Math.abs(dx) ? (dz < 0 ? 'f' : 'b') : dx < 0 ? 'l' : 'r';
+    const end = face === 'f' || face === 'b';
+    // the more of it is folded already, the less there is left to fold
+    const room = Math.max(0, 1 - this.crush[face] / (end ? 0.6 : 0.38));
+    const soft = w < 0.3 ? 1.5 : 1;
+    const depth = Math.min(end ? 0.55 : 0.34, crushDepth(this.spec.mass, severity, soft)) * room;
+    if (depth < 0.02) return 0;
     this.dents.push({
       x: -(rx * this._right.x + rz * this._right.z),
       z: rx * this._fwd.x + rz * this._fwd.z,
-      dx: -(nx * this._right.x + nz * this._right.z),
-      dz: nx * this._fwd.x + nz * this._fwd.z,
-      mag: severity
+      dx, dz, depth, w, lo: 0.1, hi: w < 0.3 ? 3 : 1.5
     });
+    const gone = depth * 0.8;
+    this.crush[face] += gone;
+    return gone;
+  }
+
+  /**
+   * What a blow costs. The curve is steep on purpose: town speeds mark the
+   * car, and it takes a proper motorway hit to finish it.
+   */
+  hurt(severity) {
+    const over = severity - 4;
+    if (over > 0) this.damage = Math.min(1, this.damage + Math.pow(over / 60, 1.7));
+  }
+
+  /** As good as new. */
+  mend() {
+    this.damage = 0;
+    this.dead = false;
+    this.dents.length = 0;
+    this.crush.f = this.crush.b = this.crush.l = this.crush.r = 0;
   }
 
   get speed() {
@@ -269,8 +296,9 @@ export class Vehicle {
      * the ends the way the body does, follow the actual outline: the front
      * one now reaches the bumper instead of stopping level with the wheels.
      */
+    const nose = 0.5 - 0.33 * spec.width / spec.length;
     const samples = [
-      [0.44, 0.33], [0.24, 0.44], [0, 0.48], [-0.24, 0.44], [-0.44, 0.33]
+      [nose - this.crush.f / spec.length, 0.33], [0.24, 0.44], [0, 0.48], [-0.24, 0.44], [this.crush.b / spec.length - nose, 0.33]
     ];
 
     /**
@@ -281,6 +309,8 @@ export class Vehicle {
      */
     const onFrail = (box, px, pz) => {
       if (!this.onFrail) return false;
+      // another car is not a wall: the two of them push each other about
+      if ((box.struck || box.brk?.kind === 'park') && this.onCar?.(box)) return true;
       const sp = this.speed;
       if (sp < 5) return false;                 // a crawl just leans on it
       // the contact point matters: it is where the hole gets punched
@@ -297,7 +327,7 @@ export class Vehicle {
       this.position.z += hit.z - sz;
       const vn = this.velocity.x * hit.nx + this.velocity.z * hit.nz;
       if (vn < 0) {
-        const impulse = -(1 + 0.22) * vn;
+        const impulse = -(1 + (vn < -8 ? 0.1 : 0.2)) * vn;
         this.velocity.x += hit.nx * impulse;
         this.velocity.z += hit.nz * impulse;
         this.velocity.multiplyScalar(0.86);
@@ -305,8 +335,15 @@ export class Vehicle {
         // Spread over the speeds people actually drive at, so a kerb
         // scrape and a wall at a hundred do not sound the same.
         this.impact = Math.max(this.impact, Math.min(1, -vn / 20));
-        // and the panel that took it keeps the shape of what it hit
-        this.addDent(hit.x - hit.nx * radius, hit.z - hit.nz * radius, hit.nx, hit.nz, -vn);
+        // The panel that took it keeps the shape of what it hit, and the car
+        // ends up that much closer to it.
+        const thin = Math.min(hit.box.hx, hit.box.hz);
+        const cx = thin < 0.5 ? hit.box.cx : hit.x - hit.nx * radius;
+        const cz = thin < 0.5 ? hit.box.cz : hit.z - hit.nz * radius;
+        const gone = this.addDent(cx, cz, hit.nx, hit.nz, -vn, thin < 0.5 ? Math.max(0.12, thin) : 0.7);
+        this.position.x -= hit.nx * gone;
+        this.position.z -= hit.nz * gone;
+        if (thin < 0.5 && hit.box.brk) this.onStop?.(hit.box.brk, -vn, -hit.nx, -hit.nz);
       }
     }
 
@@ -436,6 +473,11 @@ export class Vehicle {
       if (d.front) holder.rotation.y = -this.steer;
       d.spin.rotation.x = this.wheelSpin;
       if (d.baseX === undefined) continue;
+      // an axle that has been knocked back stays knocked back
+      const bent = d.push;
+      holder.position.x = d.baseX + (bent ? bent.x : 0);
+      holder.position.z = d.baseZ + (bent ? bent.z : 0);
+      holder.rotation.z = bent ? bent.tilt : 0;
 
       // hub offset through roll, then pitch, then yaw — the same order the
       // group's YXZ euler uses, so this lands exactly where the mesh will

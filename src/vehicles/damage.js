@@ -1,32 +1,44 @@
 import * as THREE from 'three';
 
 /**
- * The car you are sitting in, coming apart.
+ * Bodywork giving way.
  *
- * Everything else in the city breaks the cheap way: its vertices are
- * collapsed onto a point, it stops existing, and the same shape is handed to
- * the rigid-body pool as loose pieces. The player's car cannot do that,
- * because it has to go on being a car while it is being wrecked. So it takes
- * damage the other way round — the panels themselves are pushed in where they
- * were hit, one dent at a time, and only when the shell has taken everything
- * it can does the whole thing let go.
+ * Nothing ever comes off a car. What a crash does is push the sheet metal in:
+ * whatever was hit leaves a flat (or, for a pole, a narrow) print as deep as
+ * it went into the car, everything behind it is squeezed up like a concertina,
+ * and the squeezed panels buckle into folds — the bonnet up in a tent, the
+ * wings outwards, the doors into creases.
  *
  * The one rule the deformation must never break is that the body stays
  * watertight. That is why a vertex's displacement is a pure function of where
- * it started: two vertices sitting on top of each other at a panel seam are
- * given exactly the same push, so no gap can ever open between them. Weighting
- * the push by each vertex's own normal would look slightly better on a single
+ * it is: two vertices sitting on top of each other at a panel seam are given
+ * exactly the same push, so no gap can ever open between them. Weighting the
+ * push by each vertex's own normal would look slightly better on a single
  * panel and would tear the car open along every hard edge it has.
  */
 
-/** How far around the contact point a dent reaches, before severity scales it. */
-const DENT_R = 1.15;
-/** No vertex is ever pushed further in than this, however many hits it takes. */
-const DENT_MAX = 0.40;
+/** No vertex ends up further than this from where it was pressed. */
+const MOST = 0.8;
 /** Position quantisation used to weld coincident vertices, per metre. */
 const WELD = 1000;
 /** How big a fold in the metal is. */
 const FOLD = 0.34;
+
+/**
+ * A front end, as the crash labs measure one: it takes F0 newtons before
+ * anything bends and K more for every metre it has been crushed.
+ */
+const F0 = 70e3;
+const K = 620e3;
+/** How deep a car of this mass is crushed by stopping dead from `v` m/s. */
+export function crushDepth(mass, v, soft = 1) {
+  const e = 0.5 * mass * v * v;
+  const k = K / soft;
+  const f = F0 / soft;
+  return (Math.sqrt(f * f + 2 * k * e) - f) / k;
+}
+/** The force, in newtons, something already crushed this far pushes back with. */
+export function crushForce(depth, soft = 1) { return (F0 + K * depth) / soft; }
 
 /** One lattice value, the same every time it is asked for. */
 function lattice(ix, iy, iz, seed) {
@@ -115,9 +127,37 @@ function weldGroups(base, baseN, count) {
   return { of, head, next, count: n };
 }
 
+/** A wave with corners, 0 to 1 a period. */
+const zigzag = (t) => { const f = t - Math.floor(t); return f < 0.5 ? 4 * f - 1 : 3 - 4 * f; };
+const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+/**
+ * The car as it left the factory: its undamaged vertices and which of them
+ * belong together. Kept with the geometry, so ten of the same car share it.
+ */
+function moldOf(geo) {
+  if (geo.userData.mold) return geo.userData.mold;
+  const pos = geo.attributes.position;
+  const nrm = geo.attributes.normal;
+  const col = geo.attributes.color;
+  return (geo.userData.mold = {
+    base: Float32Array.from(pos.array),
+    baseN: nrm ? Float32Array.from(nrm.array) : null,
+    baseC: col ? col.array.slice() : null,
+    groups: null
+  });
+}
+const weldMold = (m) => (m.groups ??= weldGroups(m.base, m.baseN, m.base.length / 3));
+
+/** Gets the slow part done ahead of time. */
+export function prepareMold(geo) { const m = moldOf(geo); if (m.baseN) weldMold(m); return m; }
+
 /** Panels that can be pushed in, on one built car. */
 export class BodyDamage {
-  /** @param {{bodyRoot: THREE.Object3D}} car the result of `createPlayerCar` */
+  /**
+   * @param {{bodyRoot: THREE.Object3D, wheelMeshes?: THREE.Object3D[], dims?: object}} car
+   *   the result of `createPlayerCar`, or anything with panels under `bodyRoot`
+   */
   constructor(car) {
     this.car = car;
     this.panels = [];
@@ -126,18 +166,16 @@ export class BodyDamage {
     car.bodyRoot.traverse((o) => {
       const geo = o.isMesh ? o.geometry : null;
       const pos = geo?.attributes?.position;
-      if (!pos || !pos.array?.length) return;
+      if (!pos || !pos.array?.length || this.panels.some((p) => p.geo === geo)) return;
       this.panels.push({
-        geo,
-        pos,
+        geo, pos,
         nrm: geo.attributes.normal ?? null,
-        base: Float32Array.from(pos.array),
-        baseN: geo.attributes.normal ? Float32Array.from(geo.attributes.normal.array) : null,
-        moved: new Float32Array(pos.count),
-        groups: null,
-        touched: null,
-        acc: null,
-        done: null
+        col: geo.attributes.color ?? null,
+        mold: moldOf(geo),
+        // lamps go dark where they are hit, paint is scraped down to the metal
+        lamp: !!o.material?.isMeshBasicMaterial && o.material.colorWrite !== false,
+        paint: o.material === car.paintMat,
+        touched: null, acc: null, done: null
       });
       geo.computeBoundingBox();
       if (geo.boundingBox) this.bounds.union(geo.boundingBox);
@@ -148,86 +186,146 @@ export class BodyDamage {
     const weld = (i) => {
       const p = this.panels[i];
       if (!p || this.gone) return;
-      if (p.nrm && !p.groups) p.groups = weldGroups(p.base, p.baseN, p.pos.count);
+      if (p.nrm) weldMold(p.mold);
       later(() => weld(i + 1));
     };
     later(() => weld(0));
 
-    const empty = this.bounds.isEmpty();
-    this.midY = empty ? 0.7 : this.bounds.min.y +
-      (this.bounds.max.y - this.bounds.min.y) * 0.45;
+    const b = this.bounds;
+    if (b.isEmpty()) b.set(new THREE.Vector3(-0.9, 0.2, -2.1), new THREE.Vector3(0.9, 1.4, 2.1));
     this.dents = 0;
   }
 
   /**
-   * Pushes one dent into the shell.
+   * Presses something into the shell.
    *
-   * @param {{x:number, z:number, y?:number, dx:number, dz:number, mag:number}} d
-   *   contact point and direction of the blow in the car's own frame, with
-   *   `mag` the closing speed in m/s
+   * @param {object} d in the car's own frame:
+   *   `x,z` the middle of the contact, `dx,dz` which way it pushes,
+   *   `depth` how much further in it goes, metres,
+   *   `total` how deep it is by now, counting earlier presses of the same crash,
+   *   `w` half the width of what is pressing (a pole 0.15, a bumper 0.8),
+   *   `lo,hi` the heights it touches between
    */
-  dent(d) {
-    // A parking scrape leaves nothing; it takes a proper shunt to mark a panel
-    const strength = Math.min(1, Math.max(0, (d.mag - 3) / 26));
-    if (strength <= 0.02) return false;
+  press(d) {
+    const nl = Math.hypot(d.dx, d.dz);
+    if (!(d.depth > 0.004) || nl < 1e-4) return false;
+    const nx = d.dx / nl;
+    const nz = d.dz / nl;
+    const { x: cx, z: cz } = d;
+    const w = d.w ?? 0.5;
+    const lo = d.lo ?? 0.1;
+    const hi = d.hi ?? 0.95;
+    const depth = Math.min(0.7, d.depth);
+    const total = Math.max(depth, d.total ?? 0);
+    const b = this.bounds;
+    const halfW = Math.max(0.4, b.max.x);
+    const midY = b.min.y + (b.max.y - b.min.y) * 0.4;
+    const tall = Math.max(0.3, (b.max.y - b.min.y) * 0.5);
 
-    const depth = 0.08 + strength * 0.34;
-    const radius = DENT_R * (0.62 + strength * 0.7);
-    const cx = d.x;
-    const cy = d.y ?? this.midY;
-    const cz = d.z;
-    let nx = d.dx;
-    let nz = d.dz;
-    const nl = Math.hypot(nx, nz);
-    if (nl < 1e-4) return false;
-    nx /= nl;
-    nz /= nl;
-
-    // pushing in also drags the panel down a little, the way a crease does
-    const ny = -0.18;
-    let any = false;
-
+    // ---- where the metal is now, along the push
+    let s0 = Infinity;
     for (const p of this.panels) {
-      const base = p.base;
+      const a = p.pos.array;
+      for (let i = 0; i < a.length; i += 3) {
+        const y = a[i + 1];
+        if (y < lo || y > hi) continue;
+        const rx = a[i] - cx;
+        const rz = a[i + 2] - cz;
+        if (Math.abs(rz * nx - rx * nz) > w + 0.08) continue;
+        const s = rx * nx + rz * nz;
+        if (s < s0) s0 = s;
+      }
+    }
+    if (!Number.isFinite(s0)) return false;
+
+    // How much of the car behind it is squeezed: a nose folds up over a metre
+    // or more, a door only has a seat behind it.
+    const endOn = Math.abs(nz) > 0.7;
+    const len = Math.min(endOn ? 1.35 : 0.8, Math.max(endOn ? 0.55 : 0.42, total * (endOn ? 3 : 2.4)));
+    const edge = 0.22 + total * (w < 0.3 ? 1.1 : 0.7);
+    const strain = depth / len;
+    const reach = w + edge;
+    let any = false;
+    // From the side a wheel is the hardest thing there is: the arch over it
+    // goes in with the axle and no further.
+    const hubs = endOn ? [] : (this.car.wheelMeshes ?? []).filter((h) => h.userData.baseX * nx < 0).map((h) => h.userData);
+
+    const push = (x, y, z, out) => {
+      const rx = x - cx;
+      const rz = z - cz;
+      const s = rx * nx + rz * nz - s0;
+      if (s >= len) return 0;
+      const l = Math.abs(rz * nx - rx * nz);
+      if (l >= reach) return 0;
+      const t = s > 0 ? s / len : 0;
+      const side = l <= w ? 1 : smooth(1 - (l - w) / edge);
+      const above = y > hi ? smooth(1 - (y - hi) / 0.5) : 1;
+      const below = y < lo ? smooth(1 - (lo - y) / 0.35) : 1;
+      const g = side * above * below;
+      if (g <= 0.004) return 0;
+      const fall = Math.pow(1 - t, 1.35);
+      let k = depth * fall * g;
+      for (const u of hubs) {
+        const r = Math.hypot(z - u.baseZ, (y - u.baseY) * 0.8);
+        if (r < 0.75) k *= 1 - 0.5 * smooth(1 - r / 0.75);
+      }
+
+      // ---- the folds
+      const f1 = fold(x, y, z, 1);
+      const f2 = fold(x * 1.7, y * 1.7, z * 1.7, 2);
+      // a panel gives along one line across the push and stands up in a ridge
+      const crown = 0.42 + 0.1 * f1;
+      const bell = t < crown ? t / crown : (1 - t) / (1 - crown);
+      // across the push, away from the middle of the car
+      let ox = endOn ? Math.pow(x / halfW, 3) : 0;
+      let oy = (y - midY) / tall;
+      let oz = endOn ? 0 : 0.35 * f2;
+      const ol = Math.hypot(ox, oy, oz) || 1;
+      ox /= ol; oy /= ol; oz /= ol;
+      const wave = zigzag((s + f1 * 0.1) * 4.2);
+      const crease = Math.min(0.06, strain * 0.22) * g * (0.3 + 0.7 * bell);
+      const mid = 1 - 0.55 * Math.min(1, Math.abs(x) / halfW);
+      const tent = endOn && oy > 0 ? depth * 0.55 * bell * g * oy * mid : 0;
+      const bulge = endOn ? depth * 0.1 * bell * g * Math.abs(ox) : 0;
+      k *= 1 + 0.18 * f1;
+      const ripple = (wave * 0.55 + f2 * 0.8) * crease;
+      out[0] = nx * k + ox * (ripple + bulge);
+      out[1] = oy * ripple + tent - (endOn ? 0.05 : 0.1) * k;
+      out[2] = nz * k + oz * ripple;
+      // pressed flat, it still is not flat
+      const face = Math.min(0.05, depth * 0.2) * (f2 + 0.8 * f1) * g * (1 - t);
+      out[0] += nx * face;
+      out[2] += nz * face;
+      return k;
+    };
+
+    const o = [0, 0, 0];
+    for (const p of this.panels) {
       const arr = p.pos.array;
+      const base = p.mold.base;
       const count = p.pos.count;
       const touched = p.touched || (p.touched = new Uint8Array(count));
-      touched.fill(0);
       let hit = false;
 
-      for (let i = 0; i < count; i++) {
-        const bx = base[i * 3];
-        const by = base[i * 3 + 1];
-        const bz = base[i * 3 + 2];
-        const ddx = bx - cx;
-        const ddy = by - cy;
-        const ddz = bz - cz;
-        // a dent spreads further along the panel than it does up and down it
-        const dist = Math.sqrt(ddx * ddx + ddy * ddy * 1.55 + ddz * ddz);
-        if (dist >= radius) continue;
-
-        let t = 1 - dist / radius;
-        t = t * t * (3 - 2 * t);
-        // Vertices further into the car than the contact point give way less,
-        // so the near skin crumples and the far one keeps the shape.
-        const along = ddx * nx + ddz * nz;
-        const deep = along > 0 ? Math.max(0, 1 - along / (radius * 0.85)) : 1;
-        const w = t * (0.16 + 0.84 * deep);
-        if (w <= 0.002) continue;
-
-        const room = DENT_MAX - p.moved[i];
-        if (room <= 0.0008) continue;
-        const push = Math.min(depth * w, room);
-        p.moved[i] += push;
-
-        // the fold runs across the panel, not straight in, so the metal
-        // gathers into creases the way a wing does
-        const rough = push * 0.55;
-        const f1 = fold(bx, by, bz, 1) * rough;
-        const f2 = fold(bx, by, bz, 2) * rough;
-        arr[i * 3] += nx * push - nz * f1;
-        arr[i * 3 + 1] += ny * push + f2;
-        arr[i * 3 + 2] += nz * push + nx * f1;
+      for (let i = 0, j = 0; i < count; i++, j += 3) {
+        touched[i] = 0;
+        // most of the car is nowhere near it
+        const rx = arr[j] - cx;
+        const rz = arr[j + 2] - cz;
+        if (rx * nx + rz * nz - s0 >= len || Math.abs(rz * nx - rx * nz) >= reach) continue;
+        const k = push(arr[j], arr[j + 1], arr[j + 2], o);
+        if (k <= 0.0006) continue;
+        const X = arr[j] + o[0];
+        const Y = Math.max(0.06, arr[j + 1] + o[1]);
+        const Z = arr[j + 2] + o[2];
+        const mx = X - base[j];
+        const my = Y - base[j + 1];
+        const mz = Z - base[j + 2];
+        const far = Math.hypot(mx, my, mz);
+        const q = far > MOST ? MOST / far : 1;
+        arr[j] = base[j] + mx * q;
+        arr[j + 1] = base[j + 1] + my * q;
+        arr[j + 2] = base[j + 2] + mz * q;
         touched[i] = 1;
         hit = true;
       }
@@ -235,11 +333,44 @@ export class BodyDamage {
       if (!hit) continue;
       p.pos.needsUpdate = true;
       if (p.nrm) this._renormal(p, touched);
+      if (p.col && (p.lamp || p.paint)) this._scuff(p, touched);
       any = true;
     }
 
+    // the axle that was in the way goes back with it
+    this.car.wheelMeshes?.forEach((h) => {
+      const u = h.userData;
+      const k = push(u.baseX, u.baseY, u.baseZ, o);
+      if (k <= 0.01) return;
+      const q = (u.push ??= { x: 0, z: 0, tilt: 0 });
+      q.x = Math.max(-0.3, Math.min(0.3, q.x + nx * k * (endOn ? 0.7 : 1.1)));
+      q.z = Math.max(-0.22, Math.min(0.22, q.z + nz * k * 0.7));
+      q.tilt = Math.max(-0.3, Math.min(0.3, q.tilt + Math.sign(u.baseX) * k * 0.9));
+    });
+
     if (any) this.dents++;
     return any;
+  }
+
+  /** Creased and scraped where the metal has moved a long way, lamps out. */
+  _scuff(p, touched) {
+    if (p.paint && !p.bent) p.geo.setAttribute('aBent', (p.bent = new THREE.BufferAttribute(new Float32Array(p.pos.count), 1)));
+    const { base, baseC } = p.mold;
+    const arr = p.pos.array;
+    const col = p.col.array;
+    const n = p.col.itemSize;
+    for (let i = 0; i < touched.length; i++) {
+      if (!touched[i]) continue;
+      const j = i * 3;
+      const far = Math.hypot(arr[j] - base[j], arr[j + 1] - base[j + 1], arr[j + 2] - base[j + 2]);
+      const k = p.lamp
+        ? (far > 0.09 ? 0.05 : 1)
+        : 1 - 0.42 * smooth((far - 0.1) / 0.4) * (0.55 + 0.45 * fold(base[j] * 3, base[j + 1] * 3, base[j + 2] * 3, 5));
+      for (let c = 0; c < 3; c++) col[i * n + c] = baseC[i * n + c] * k;
+      if (p.bent) p.bent.array[i] = 0.9 * smooth((far - 0.02) / 0.16);
+    }
+    p.col.needsUpdate = true;
+    if (p.bent) p.bent.needsUpdate = true;
   }
 
   /**
@@ -283,7 +414,7 @@ export class BodyDamage {
       acc[c * 3] += fx; acc[c * 3 + 1] += fy; acc[c * 3 + 2] += fz;
     }
 
-    const groups = p.groups || (p.groups = weldGroups(p.base, p.baseN, count));
+    const groups = weldMold(p.mold);
     const done = p.done || (p.done = new Uint8Array(groups.count));
     done.fill(0);
     const nrm = p.nrm.array;
@@ -316,120 +447,21 @@ export class BodyDamage {
   /** Straightens everything out again. */
   repair() {
     for (const p of this.panels) {
-      p.pos.array.set(p.base);
+      const m = p.mold;
+      p.pos.array.set(m.base);
       p.pos.needsUpdate = true;
-      if (p.nrm && p.baseN) {
-        p.nrm.array.set(p.baseN);
+      if (p.nrm && m.baseN) {
+        p.nrm.array.set(m.baseN);
         p.nrm.needsUpdate = true;
       }
-      p.moved.fill(0);
+      if (p.col && m.baseC) {
+        p.col.array.set(m.baseC);
+        p.col.needsUpdate = true;
+      }
+      if (p.bent) { p.bent.array.fill(0); p.bent.needsUpdate = true; }
       p.geo.computeBoundingSphere();
     }
+    for (const h of this.car.wheelMeshes ?? []) h.userData.push = null;
     this.dents = 0;
   }
 }
-
-/**
- * The car letting go: the shell, the glass and the wheels handed to the
- * rigid-body solver as separate pieces, thrown out from where it was standing
- * and still carrying whatever speed it had.
- */
-export function scatterWreck(rigid, spec, colour, pos, yaw, velocity) {
-  if (!rigid) return 0;
-  const hw = spec.width * 0.5;
-  const hl = spec.length * 0.5;
-  const ride = spec.rideHeight ?? 0.32;
-  const body = spec.bodyHeight ?? 0.72;
-  const mass = spec.mass ?? 1400;
-  const vx = velocity?.x ?? 0;
-  const vz = velocity?.z ?? 0;
-  const dark = 0x14161a;
-  const glass = 0x2b3a48;
-
-  const pieces = [
-    // floor pan — the heavy bit, it barely leaves the ground
-    { dx: 0, dy: ride + 0.16, dz: 0, hx: hw * 0.86, hy: 0.16, hz: hl * 0.78,
-      m: mass * 0.34, c: 0x30343a, up: 0.8, out: 0.25, shape: 'box' },
-    // roof and cabin sides
-    { dx: 0, dy: ride + body + 0.42, dz: -hl * 0.12, hx: hw * 0.74, hy: 0.10, hz: hl * 0.34,
-      m: mass * 0.07, c: colour, up: 4.2, out: 2.0, shape: 'panel' },
-    { dx: -hw * 0.78, dy: ride + body + 0.18, dz: -hl * 0.1, hx: 0.07, hy: 0.3, hz: hl * 0.3,
-      m: mass * 0.04, c: colour, up: 3.5, out: 3.0, shape: 'panel' },
-    { dx: hw * 0.78, dy: ride + body + 0.18, dz: -hl * 0.1, hx: 0.07, hy: 0.3, hz: hl * 0.3,
-      m: mass * 0.04, c: colour, up: 3.5, out: 3.0, shape: 'panel' },
-    // bonnet and boot lid
-    { dx: 0, dy: ride + body * 0.9, dz: hl * 0.52, hx: hw * 0.8, hy: 0.06, hz: hl * 0.22,
-      m: mass * 0.05, c: colour, up: 4.4, out: 2.6, shape: 'panel' },
-    { dx: 0, dy: ride + body * 0.9, dz: -hl * 0.62, hx: hw * 0.78, hy: 0.06, hz: hl * 0.18,
-      m: mass * 0.045, c: colour, up: 4.0, out: 2.4, shape: 'panel' },
-    // doors
-    { dx: -hw, dy: ride + body * 0.5, dz: 0, hx: 0.08, hy: 0.36, hz: hl * 0.28,
-      m: mass * 0.05, c: colour, up: 3.0, out: 4.2, shape: 'panel' },
-    { dx: hw, dy: ride + body * 0.5, dz: 0, hx: 0.08, hy: 0.36, hz: hl * 0.28,
-      m: mass * 0.05, c: colour, up: 3.0, out: 4.2, shape: 'panel' },
-    // bumpers
-    { dx: 0, dy: ride + 0.24, dz: hl * 0.96, hx: hw * 0.9, hy: 0.16, hz: 0.12,
-      m: mass * 0.03, c: dark, up: 3.8, out: 3.4, shape: 'panel' },
-    { dx: 0, dy: ride + 0.24, dz: -hl * 0.96, hx: hw * 0.9, hy: 0.16, hz: 0.12,
-      m: mass * 0.03, c: dark, up: 3.6, out: 3.2, shape: 'panel' },
-    // engine block, straight up and straight back down
-    { dx: 0, dy: ride + 0.3, dz: hl * 0.5, hx: 0.32, hy: 0.28, hz: 0.34,
-      m: mass * 0.12, c: 0x33383e, up: 2.2, out: 1.2, shape: 'box' },
-    // windscreen and backlight, in pieces
-    { dx: -0.3, dy: ride + body + 0.3, dz: hl * 0.2, hx: 0.26, hy: 0.02, hz: 0.3,
-      m: 18, c: glass, up: 5.0, out: 4.6, shape: 'glass' },
-    { dx: 0.3, dy: ride + body + 0.3, dz: hl * 0.2, hx: 0.26, hy: 0.02, hz: 0.3,
-      m: 18, c: glass, up: 5.0, out: 4.6, shape: 'glass' },
-    { dx: 0, dy: ride + body + 0.28, dz: -hl * 0.42, hx: 0.34, hy: 0.02, hz: 0.28,
-      m: 18, c: glass, up: 4.6, out: 4.2, shape: 'glass' }
-  ];
-
-  // wheels, which come off and roll away
-  const wr = spec.wheelRadius ?? 0.34;
-  const wb = (spec.wheelBase ?? spec.length * 0.6) * 0.5;
-  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
-    pieces.push({
-      dx: sx * hw * 0.92, dy: wr, dz: sz * wb,
-      hx: (spec.wheelWidth ?? 0.24) * 0.5, hy: wr, hz: wr,
-      m: 26, c: dark, up: 3.2, out: 5.0, bounce: 0.34, shape: 'wheel'
-    });
-  }
-
-  const cs = Math.cos(yaw);
-  const sn = Math.sin(yaw);
-  const speed = Math.hypot(vx, vz);
-  const energy = clamp01(speed / 24);
-  for (const p of pieces) {
-    // the car's own frame: +Z is forward, +X is its right
-    const wx = pos.x + p.dz * sn + p.dx * cs;
-    const wz = pos.z + p.dz * cs - p.dx * sn;
-    const ox = wx - pos.x;
-    const oz = wz - pos.z;
-    const ol = Math.hypot(ox, oz) || 1;
-    rigid.spawn({
-      x: wx,
-      y: pos.y + p.dy,
-      z: wz,
-      hx: p.hx, hy: p.hy, hz: p.hz,
-      yaw,
-      pitch: p.pitch ?? 0,
-      roll: p.roll ?? 0,
-      shape: p.shape ?? 'panel',
-      colour: p.c,
-      mass: p.m,
-      restitution: p.bounce ?? 0.14,
-      friction: 0.72,
-      // enough to throw it apart, not so much that the wreck ends up in the
-      // next street: what lands should still read as one car
-      vx: vx * (p.shape === 'box' ? 0.82 : 0.68) + (ox / ol) * p.out * energy + (Math.random() - 0.5) * energy,
-      vy: p.up * (0.22 + energy * (0.48 + Math.random() * 0.28)),
-      vz: vz * (p.shape === 'box' ? 0.82 : 0.68) + (oz / ol) * p.out * energy + (Math.random() - 0.5) * energy,
-      sx: (Math.random() - 0.5) * (2.5 + energy * 7),
-      sy: (Math.random() - 0.5) * (2.5 + energy * 7),
-      sz: (Math.random() - 0.5) * (2.5 + energy * 7)
-    });
-  }
-  return pieces.length;
-}
-
-function clamp01(v) { return Math.max(0.18, Math.min(1.35, v)); }
