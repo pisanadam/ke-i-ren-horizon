@@ -103,7 +103,7 @@ for n,(ic,tx,s,e) in enumerate(cards):
         fn=f'{O}/{ic}.png'; X=f"{'W*0.5' if len(RECIPES)==1 or not LONG else 'W*0.27' if ic=='r0' else 'W*0.73'}-w/2"; Y=f"H*0.35-h/2+max(0,(0.18-(t-{s:.2f}))*900)"
     elif ic=='tag': fn=O+'/tag.png'; X='40' if LONG else '(W-w)/2'; Y='H-h-30' if LONG else '1178'
     else:
-        fn=f'{O}/c{n}.png'; card(ic,tx,fn); X=(f"60-max(0,(0.2-(t-{s:.2f}))*4000)" if LONG else f"(W-w)/2-max(0,(0.2-(t-{s:.2f}))*5000)"); Y='64' if LONG else '120'
+        fn=f'{O}/c{n}.png'; card(ic,tx,fn); X=(f"60-max(0,(0.2-(t-{s:.2f}))*4000)" if LONG else f"(W-w)/2-max(0,(0.2-(t-{s:.2f}))*5000)"); Y=str(globals().get('CARDY',64)) if LONG else '120'
     inp+=['-i',fn]; fc.append(f"[{last}][{n+1}:v]overlay=x='{X}':y='{Y}':enable='between(t,{s:.2f},{e:.2f})'[o{n}]"); last=f'o{n}'
 # ---------- captions
 ts=lambda q:f"{int(q//3600)}:{int(q%3600//60):02d}:{q%60:05.2f}"
