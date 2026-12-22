@@ -14,11 +14,11 @@ const MASK_N = MASK_R * 2 + 1;
 
 /** Ground cover, as painted: Ankara is dry grass and pavers, not lawn. */
 const PAINT = {
-  steppe: ['#8d8558', '#978f61', '#857f52', '#a09768'],
+  steppe: ['#76794a', '#80804f', '#6c7343', '#8b8556'],
   yard: ['#8e897e', '#9a9487', '#84807a', '#a29a8b', '#8b8069', '#938d82', '#7c7a6a'],
-  garden: '#6d7a48',
+  garden: '#5f7740',
   green: {
-    park: '#66793f', cim: '#76804a', orman: '#566039', mezarlik: '#636f47',
+    park: '#587a37', cim: '#67813f', orman: '#4e6034', mezarlik: '#5a7040',
     saha: '#4f7a4a', su: '#3a4f50', cali: '#7f8152', askeri: '#848356'
   },
   walk: '#99958b',

@@ -84,7 +84,7 @@ export class Vehicle {
     // on purpose: town speeds mark it, and a proper motorway hit finishes it.
     const over = severity - 4;
     if (over > 0) {
-      this.damage = Math.min(1, this.damage + Math.pow(over / 44, 1.35));
+      this.damage = Math.min(1, this.damage + Math.pow(over / 60, 1.7));
     }
     if (severity < 5.5 || this.dents.length >= 8) return;
     const rx = px - this.position.x;
@@ -344,10 +344,14 @@ export class Vehicle {
       this.position.y += this.verticalVel * dt;
       if (this.position.y <= groundY) {
         this.position.y = groundY;
-        this.impact = Math.max(this.impact, Math.min(1, -this.verticalVel / 14));
+        // Ground that falls away the same way the car does hardly hits it:
+        // what counts is how fast the two of them meet.
+        const rise = ((hFL + hFR - hRL - hRR) * 0.5 / this.spec.wheelBase) * this.forwardSpeed;
+        const meet = Math.max(0, rise - this.verticalVel);
+        this.impact = Math.max(this.impact, Math.min(1, meet / 16));
         // landing hard costs the suspension and the floor, not a panel
-        const drop = -this.verticalVel - 11;
-        if (drop > 0) this.damage = Math.min(1, this.damage + Math.pow(drop / 26, 1.4));
+        const drop = meet - 13;
+        if (drop > 0) this.damage = Math.min(1, this.damage + Math.min(0.22, Math.pow(drop / 30, 1.5)));
         this.verticalVel = 0;
         this.airborne = false;
       }

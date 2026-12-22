@@ -139,7 +139,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: squar
 .pi { display: flex; align-items: baseline; gap: 10px; }
 .pi b { font: italic 800 56px/.8 var(--disp); }
 .pi b::before { content: attr(data-c); margin-right: 10px; padding: 0 10px; background: var(--pi, var(--turq)); color: var(--ink); }
-.pi small { font: 600 15px/1 var(--disp); color: var(--dim); }
+.pi small { font: 600 15px/1 var(--disp); color: var(--dim); white-space: nowrap; }
+@media (max-width: 1500px) { .pi b { font-size: 42px; } }
 .stats { display: grid; gap: 7px; }
 .stat { display: grid; grid-template-columns: 92px 1fr; align-items: center; font-size: 14px; }
 .meter { height: 9px; background: rgba(247, 241, 229, .16); transform: skewX(-20deg); }

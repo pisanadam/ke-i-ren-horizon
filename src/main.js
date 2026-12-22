@@ -446,8 +446,8 @@ class Game {
     this.headBeams = [];
 
     for (const side of [-1, 1]) {
-      const beam = new THREE.SpotLight(0xfff2d8, 0, 120, 0.44, 0.55, 1.4);
-      beam.position.set(side * half, lampY, lampZ);
+      const beam = new THREE.SpotLight(0xfff4e2, 0, 120, 0.44, 0.7, 0.75);
+      beam.position.set(side * half, lampY + 0.5, lampZ);
       // aimed down and slightly outboard, like a dipped beam
       beam.target.position.set(side * half * 3.4, -1.1, lampZ + 30);
       rig.add(beam, beam.target);
@@ -474,7 +474,7 @@ class Game {
     poolGeo.rotateX(-Math.PI / 2);
 
     const poolMat = new THREE.ShaderMaterial({
-      uniforms: { uOpacity: { value: 0 }, uColour: { value: new THREE.Color(0xffe9bf) } },
+      uniforms: { uOpacity: { value: 0 }, uColour: { value: new THREE.Color(0xfff1dc) } },
       vertexShader: `
         attribute float aAlpha;
         varying float vA;
@@ -487,15 +487,19 @@ class Game {
         uniform vec3 uColour;
         varying float vA;
         void main() {
-          gl_FragColor = vec4(uColour, vA * uOpacity);
+          gl_FragColor = vec4(uColour * vA * uOpacity, 1.0);
         }`,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending
+      // It multiplies what is there instead of laying a wash over it, so the
+      // grain of the tarmac and the paint on it come up out of the dark.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.DstColorFactor,
+      blendDst: THREE.OneFactor
     });
     const pool = new THREE.Mesh(poolGeo, poolMat);
-    pool.scale.set(spec.width * 4.4, 1, 26);
-    pool.position.set(0, 0.05, 13);
+    pool.scale.set(spec.width * 6, 1, 26);
+    pool.position.set(0, 0.09, 13);
     pool.renderOrder = 2;
     rig.add(pool);
 
@@ -1690,7 +1694,7 @@ class Game {
 
     // player lights
     const main = on && this.mainBeam;
-    const target = on ? (main ? 420 : 230) : 0;
+    const target = on ? (main ? 46 : 26) : 0;
     for (const beam of this.headBeams) {
       beam.intensity = damp(beam.intensity, target, 7, dt);
       beam.visible = beam.intensity > 0.05;
@@ -1699,9 +1703,9 @@ class Game {
       beam.distance = main ? 165 : 105;
     }
     const pool = this.headlightPool.material.uniforms.uOpacity;
-    pool.value = damp(pool.value, on ? (0.16 * night + 0.05) * (main ? 1.35 : 1) : 0, 6, dt);
-    this.headlightPool.scale.z = damp(this.headlightPool.scale.z, main ? 40 : 26, 5, dt);
-    this.headlightPool.position.z = this.headlightPool.scale.z * 0.5;
+    pool.value = damp(pool.value, on ? (4.2 * night + 0.25) * (main ? 1.35 : 1) : 0, 6, dt);
+    this.headlightPool.scale.z = damp(this.headlightPool.scale.z, main ? 62 : 40, 5, dt);
+    this.headlightPool.position.z = this.headlightPool.scale.z * 0.5 + this.vehicle.spec.length * 0.42;
     this.playerCar.headMat.color.setScalar(on ? 1 : 0.33);
 
     const braking = this.input.state.brake > 0.05 && this.vehicle.forwardSpeed > 0.4;

@@ -55,7 +55,7 @@ export class MapPlan {
     let t = this.tiles.get(key);
     if (!t) {
       if (!paint) return null;
-      t = { canvas: this._paint(l, ix, iz), used: 0 };
+      t = { canvas: this._paint(l, ix, iz), used: this._tick };
       this.tiles.set(key, t);
       if (this.tiles.size > KEEP) this._forget();
     }
@@ -64,7 +64,8 @@ export class MapPlan {
   }
 
   _forget() {
-    const old = [...this.tiles].sort((a, b) => a[1].used - b[1].used).slice(0, 12);
+    // never one that is on the page being laid out right now
+    const old = [...this.tiles].filter(([, t]) => t.used < this._tick).sort((a, b) => a[1].used - b[1].used).slice(0, 12);
     for (const [k, t] of old) { t.canvas.width = t.canvas.height = 0; this.tiles.delete(k); }
   }
 

@@ -45,7 +45,7 @@ export class OnFoot {
       this.position.copy(vehicle.position);
       this.position.y = this.world.ground.heightAt(this.position.x, this.position.z);
     }
-    this.yaw = vehicle.yaw + Math.PI / 2;
+    this.yaw = vehicle.yaw;
     this.speed = 0;
     this.active = true;
     this.group.visible = true;
