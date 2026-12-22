@@ -18,7 +18,7 @@ import { Play } from './game/play.js';
 import { Radio } from './radio.js';
 import { AddressBook } from './ui/search.js';
 
-import { createPlayerCar, sillHeight } from './vehicles/carModel.js';
+import { createPlayerCar } from './vehicles/carModel.js';
 import { Vehicle } from './vehicles/vehicle.js';
 import { BodyDamage, scatterWreck } from './vehicles/damage.js';
 import { Traffic } from './vehicles/traffic.js';
@@ -364,7 +364,9 @@ class Game {
       });
     }
     this.audio?.setVehicle(spec);
-    this.playerCar = createPlayerCar(spec, colour);
+    this.playerCar = createPlayerCar(spec, colour, QUALITY.tier === 'mobile' ? 'mid' : 'high');
+    this.rig.car = this.playerCar;
+    if (this.bodyDamage) this.bodyDamage.gone = true;
     this.scene.add(this.playerCar.group);
     // the panels remember the shape they were built with, so they can be bent
     this.bodyDamage = new BodyDamage(this.playerCar);
@@ -436,9 +438,10 @@ class Game {
   _setupHeadlights() {
     const rig = new THREE.Group();
     const spec = this.vehicle?.spec ?? CARS[0];
-    const half = spec.width * 0.34;
-    const lampY = sillHeight(spec) + spec.bodyHeight * 0.55;
-    const lampZ = spec.length * 0.5 - 0.06;
+    const lamp = this.playerCar?.lamp ?? { x: spec.width * 0.34, y: 0.65, z: spec.length * 0.5 - 0.06 };
+    const half = lamp.x;
+    const lampY = lamp.y;
+    const lampZ = lamp.z + 0.1;
 
     this.headBeams = [];
 
@@ -870,6 +873,7 @@ class Game {
     // players type the same code and the room sorts out who hosts it.
     document.getElementById('coop-join').addEventListener('click', () => {
       const code = PUBLIC_WORLD_ROOM;
+      this._coopAsked = true;
       localStorage.setItem('kecioren-surucu-adi', nameEl.value);
       if (!this.coop.join(code, nameEl.value || 'Oyuncu')) return;
       this.hud.showToast('Ortak dünyaya bağlanılıyor…', 2.6);
@@ -880,6 +884,8 @@ class Game {
     this.coop.onTrouble = (kind) => {
       const help = document.getElementById('coop-manual-help');
       if (kind === 'signal' && help) help.open = true;
+      // it was tried on the quiet: nobody has to be told it did not work
+      if (!this._coopAsked) return;
       this.hud.showToast(
         kind === 'signal'
           ? 'Buluşma servisine ulaşılamıyor — ağ engelliyor olabilir, elle bağlanmayı dene'
@@ -1513,6 +1519,9 @@ class Game {
     }
     if ((driving || onFoot) && !paused) this.coop?.resolveLocalCollisions();
     this.vehicle.applyTo(this.playerCar);
+    this.playerCar.steer(this.vehicle.steer);
+    this.playerCar.setDriver(!onFoot && this.state !== 'garage');
+    if (this.state === 'garage' || onFoot) this.playerCar.setInside(false);
     if (onFoot) this.onFoot.applyToModel();
 
     // ---- world ---------------------------------------------------------
@@ -1562,6 +1571,7 @@ class Game {
       const off = this._shift * L * 0.42 * wide;
       c.lookAt(p.x - Math.cos(t) * off, p.y + 0.62 + this.vehicle.spec.cabinHeight * 0.15 - (1 - this._shift) * 0.12, p.z + Math.sin(t) * off);
       c.fov = c.aspect < 1 ? 66 : 42;
+      c.near = 0.4;
       c.updateProjectionMatrix();
     } else if (onFoot) {
       // the camera trails behind whichever way the character is facing

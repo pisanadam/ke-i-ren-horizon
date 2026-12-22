@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { damp, dampAngle, clamp, lerp } from './util/math.js';
-import { sillHeight } from './vehicles/carModel.js';
+import { viewPoints } from './vehicles/carModel.js';
+
+const UP = new THREE.Vector3(0, 1, 0);
 
 export const CAMERA_MODES = [
   { id: 'chase', label: 'Takip' },
   { id: 'far', label: 'Geniş' },
+  { id: 'cockpit', label: 'Kokpit' },
   { id: 'hood', label: 'Kaput' },
   { id: 'bumper', label: 'Tampon' },
   { id: 'orbit', label: 'Serbest' },
@@ -27,6 +30,11 @@ export class CameraRig {
     this.orbitPitch = 0.42;
     this.orbitDist = 14;
     this.shake = 0;
+    /** The car on the screen, for the view from its seat. */
+    this.car = null;
+    this.back = 7;
+    this.rise = 2;
+    this._t = 0;
     this._tmp = new THREE.Vector3();
     this._target = new THREE.Vector3();
     this._dragging = false;
@@ -119,30 +127,41 @@ export class CameraRig {
     const sinY = Math.sin(vehicle.yaw);
     const cosY = Math.cos(vehicle.yaw);
 
-    if (mode === 'hood' || mode === 'bumper') {
-      const isHood = mode === 'hood';
-      const sill = sillHeight(spec);
-      const height = isHood
-        ? sill + spec.bodyHeight + spec.cabinHeight * 0.55
-        : sill + spec.bodyHeight * 0.55;
-      const fwd = isHood ? spec.length * 0.12 : spec.length * 0.52;
-      this.camera.position.set(
-        p.x + sinY * fwd,
-        p.y + height,
-        p.z + cosY * fwd
-      );
-      this.camera.rotation.set(0, 0, 0);
+    const eye = mode === 'cockpit' ? this.car?.eye : null;
+    this.car?.setInside(!!eye);
+    this.camera.near = eye ? 0.14 : 0.4;
+
+    if (eye) {
+      // sat in it: every lean and pitch of the body comes along
+      const root = this.car.bodyRoot;
+      root.updateWorldMatrix(true, false);
+      this.camera.position.set(eye.x, eye.y, eye.z);
+      root.localToWorld(this.camera.position);
+      // the head turns into the corner a little, as it does
+      this.peek = damp(this.peek ?? 0, -vehicle.steer * 0.5, 5, dt);
+      this._target.set(eye.x + Math.sin(this.peek) * 20, eye.y - 1.7, eye.z + Math.cos(this.peek) * 20);
+      root.localToWorld(this._target);
+      this.camera.up.set(0, 1, 0).transformDirection(root.matrixWorld).lerp(UP, 0.5).normalize();
+      this.camera.lookAt(this._target);
+      this.camera.up.copy(UP);
+      this._lens(lerp(62, 74, clamp(speed / 60, 0, 1)), dt);
+      this._applyShake(dt, speed);
+      return;
+    }
+
+    if (mode === 'hood' || mode === 'bumper' || mode === 'cockpit') {
+      const at = viewPoints(spec)[mode === 'bumper' ? 'bumper' : 'hood'];
+      this.camera.position.set(p.x + sinY * at.z, p.y + at.y + Math.sin(-vehicle.pitch) * at.z, p.z + cosY * at.z);
       const lookAhead = 26;
       this._target.set(
-        p.x + sinY * lookAhead,
-        p.y + height + vehicle.pitch * 6 - 0.6,
-        p.z + cosY * lookAhead
+        p.x + sinY * (at.z + lookAhead),
+        this.camera.position.y + Math.sin(-vehicle.pitch) * lookAhead - 1.1,
+        p.z + cosY * (at.z + lookAhead)
       );
       this.camera.lookAt(this._target);
       this.camera.rotateZ(-vehicle.roll * 0.5 - vehicle.bodyRoll * 0.8);
-      this.camera.fov = lerp(66, 82, clamp(speed / 60, 0, 1));
-      this.camera.updateProjectionMatrix();
-      this._applyShake(dt);
+      this._lens(lerp(62, 80, clamp(speed / 60, 0, 1)), dt);
+      this._applyShake(dt, speed);
       return;
     }
 
@@ -173,50 +192,60 @@ export class CameraRig {
     }
 
     // ---- chase / far -----------------------------------------------------
+    // Close and low, the car a good third of the picture. The camera hangs
+    // off the car, not off a point in the world chasing it, so it stays that
+    // close at any speed; what is damped is the angle, the rise and the slack
+    // the car pulls out of it when it takes off.
     const far = mode === 'far';
-    const baseDist = (far ? 12.5 : 8.2) + spec.length * 0.75;
-    const baseHeight = (far ? 5.4 : 3.4) + spec.cabinHeight;
-
-    // let the camera fall behind a touch as speed builds
-    const speedT = clamp(speed / 45, 0, 1);
-    const dist = baseDist + speedT * (far ? 5 : 3.4);
-    const height = baseHeight + speedT * 0.9;
+    const roof = viewPoints(spec).roof;
+    const speedT = clamp(speed / 55, 0, 1);
+    const pull = clamp(((speed - (this._was ?? speed)) / Math.max(dt, 1e-3)) * 0.045, -0.5, 0.8);
+    this._was = speed;
+    const dist = (far ? 6.6 : 3.3) + spec.length * 0.62 + speedT * (far ? 1.6 : 0.5) + pull;
+    const height = (far ? 1.9 : 0.72) + roof * 0.88 - speedT * 0.12;
 
     // aim slightly into the direction of travel so drifts read well
     const velYaw = speed > 4 ? Math.atan2(vehicle.velocity.x, vehicle.velocity.z) : vehicle.yaw;
-    const blended = vehicle.yaw + Math.atan2(
+    const blended = vehicle.yaw + clamp(Math.atan2(
       Math.sin(velYaw - vehicle.yaw), Math.cos(velYaw - vehicle.yaw)
-    ) * 0.30;
-    this.yaw = dampAngle(this.yaw, blended, 4.5 + speedT * 3, dt);
+    ), -1.1, 1.1) * 0.42;
+    this.yaw = dampAngle(this.yaw, blended, 5.5 + speedT * 3, dt);
 
-    const desiredX = p.x - Math.sin(this.yaw) * dist;
-    const desiredZ = p.z - Math.cos(this.yaw) * dist;
-    const groundY = ground.heightAt(desiredX, desiredZ);
-    const desiredY = Math.max(p.y, groundY) + height;
-
-    const follow = 6.5 + speedT * 3.5;
-    this.pos.x = damp(this.pos.x, desiredX, follow, dt);
-    this.pos.y = damp(this.pos.y, desiredY, follow * 0.8, dt);
-    this.pos.z = damp(this.pos.z, desiredZ, follow, dt);
-
-    // never clip through the hillside
-    const camGround = ground.heightAt(this.pos.x, this.pos.z) + 1.2;
-    if (this.pos.y < camGround) this.pos.y = camGround;
-
+    this.back = damp(this.back, dist, 4, dt);
+    const sy = Math.sin(this.yaw);
+    const cy = Math.cos(this.yaw);
+    this.pos.x = p.x - sy * this.back;
+    this.pos.z = p.z - cy * this.back;
+    const groundY = ground.heightAt(this.pos.x, this.pos.z, p.y + 1);
+    // up a hill the road falls away behind: follow it down part of the way
+    const under = groundY > p.y ? groundY : lerp(p.y, groundY, 0.45);
+    this.rise = damp(this.rise, under + height - p.y, 6, dt);
+    this.pos.y = Math.max(p.y + this.rise, groundY + 0.65);
     this.camera.position.copy(this.pos);
 
-    const lookAhead = 5 + speedT * 12;
-    this.look.x = damp(this.look.x, p.x + Math.sin(this.yaw) * lookAhead, 8, dt);
-    this.look.y = damp(this.look.y, p.y + 1.5, 8, dt);
-    this.look.z = damp(this.look.z, p.z + Math.cos(this.yaw) * lookAhead, 8, dt);
+    const lookAhead = 3 + speedT * 5;
+    const aheadY = ground.heightAt(p.x + sy * 9, p.z + cy * 9, p.y + 1);
+    this.nod = damp(this.nod ?? 0, clamp(aheadY - p.y, -2.2, 2.2) * 0.3, 4, dt);
+    this.look.set(p.x + sy * lookAhead, p.y + roof * 0.78 + this.nod, p.z + cy * lookAhead);
     this.camera.lookAt(this.look);
-
-    this.camera.fov = lerp(58, 74, clamp(speed / 62, 0, 1));
-    this.camera.updateProjectionMatrix();
-    this._applyShake(dt);
+    this._lens(lerp(56, 78, speedT ** 0.8), dt);
+    this._applyShake(dt, speed);
   }
 
-  _applyShake(dt) {
+  /** Field of view, eased: going fast opens the picture out. */
+  _lens(fov, dt) {
+    this.camera.fov = damp(this.camera.fov, fov, 5, dt);
+    this.camera.updateProjectionMatrix();
+  }
+
+  _applyShake(dt, speed = 0) {
+    // the road coming up through the car, from about a hundred on
+    const buzz = this.steady ? 0 : clamp((speed - 28) / 45, 0, 1) ** 1.5 * 0.0016;
+    if (buzz > 0) {
+      this._t += dt;
+      this.camera.rotateX(Math.sin(this._t * 61) * buzz + Math.sin(this._t * 37 + 1) * buzz * 0.7);
+      this.camera.rotateZ(Math.sin(this._t * 47 + 2) * buzz * 0.8);
+    }
     if (this.shake <= 0.001) {
       this.shake = 0;
       return;
@@ -229,14 +258,15 @@ export class CameraRig {
   }
 
   snapTo(vehicle) {
-    const dist = 12 + vehicle.spec.length;
+    const spec = vehicle.spec;
     this.yaw = vehicle.yaw;
-    this.pos.set(
-      vehicle.position.x - Math.sin(vehicle.yaw) * dist,
-      vehicle.position.y + 5,
-      vehicle.position.z - Math.cos(vehicle.yaw) * dist
-    );
-    this.look.copy(vehicle.position);
+    this.back = 3.3 + spec.length * 0.62;
+    this.rise = 0.72 + viewPoints(spec).roof * 0.88;
+    this._was = vehicle.speed;
+    this.nod = 0;
+    const p = vehicle.position;
+    this.pos.set(p.x - Math.sin(this.yaw) * this.back, p.y + this.rise, p.z - Math.cos(this.yaw) * this.back);
+    this.look.set(p.x, p.y + 1, p.z);
     this.camera.position.copy(this.pos);
     this.camera.lookAt(this.look);
   }

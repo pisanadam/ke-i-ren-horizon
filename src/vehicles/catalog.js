@@ -14,7 +14,7 @@ export const CARS = [
     name: 'Şehir Hatchback',
     class: 'Şehir içi',
     desc: 'Keçiören’in dar sokakları ve dik rampaları için biçilmiş kaftan. Küçük, çevik, park etmesi kolay.',
-    colours: [0xd8dde3, 0xc23b32, 0x2f4f8f, 0x1b1d21, 0x6fae5a, 0xe8b33c],
+    colours: [0x12a79d, 0xd8dde3, 0xc23b32, 0x2f4f8f, 0x1b1d21, 0xe8b33c],
     length: 3.95, width: 1.72, wheelBase: 2.5, rideHeight: 0.24,
     bodyHeight: 0.62, cabinHeight: 0.56, wheelRadius: 0.30, wheelWidth: 0.20,
     cabinBack: -0.80, cabinFront: 0.36, roofBack: 0.12, roofFront: 0.22,

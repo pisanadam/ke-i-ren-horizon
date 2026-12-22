@@ -77,7 +77,10 @@ export class Traffic {
 
       const paintMat = CAR_MATERIALS.paint();
       const detailMat = CAR_MATERIALS.detail();
+      // nobody looks into these, and dark panes hide that there is nothing inside
       const glassMat = CAR_MATERIALS.glass();
+      glassMat.transparent = false;
+      glassMat.opacity = 1;
 
       /**
        * Two sets of the same body, near and far.

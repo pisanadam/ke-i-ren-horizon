@@ -14,21 +14,22 @@
 const KEY = 'ankara-surus-modifiye';
 
 export const RIM_STYLES = [
-  { id: 'stok', name: 'Stok', spokes: 5, style: 'spoke', colour: 0xc2c7cf },
-  { id: 'yildiz', name: 'Yıldız', spokes: 10, style: 'spoke', colour: 0xd6dae0 },
-  { id: 'derin', name: 'Derin jant', spokes: 6, style: 'dish', colour: 0xb9bec6 },
-  { id: 'mesh', name: 'Petek', spokes: 14, style: 'spoke', colour: 0x9aa0a8 },
-  { id: 'bronz', name: 'Bronz', spokes: 7, style: 'spoke', colour: 0xa9773f },
-  { id: 'siyah', name: 'Mat siyah', spokes: 5, style: 'spoke', colour: 0x2a2d31 },
-  { id: 'krom', name: 'Krom', spokes: 8, style: 'dish', colour: 0xe8ecf2 },
-  { id: 'yaris', name: 'Yarış', spokes: 12, style: 'spoke', colour: 0xd8b53a }
+  { id: 'stok', name: 'Fabrika' },
+  { id: 'yildiz', name: 'Yıldız', spokes: 5, fork: 0.15, forkAt: 0.1, colour: 0xd6dae0, big: 0.76, concave: 0.3 },
+  { id: 'derin', name: 'Derin jant', spokes: 6, style: 'dish', wide: 0.24, colour: 0xc9ced4, big: 0.72, concave: 0.2 },
+  { id: 'mesh', name: 'Petek', spokes: 12, fork: 0.09, forkAt: 0.4, wide: 0.11, colour: 0x9aa0a8, big: 0.74, concave: 0.15 },
+  { id: 'bronz', name: 'Bronz', spokes: 6, fork: 0.12, forkAt: 0.45, wide: 0.2, colour: 0xa9773f, big: 0.74, concave: 0.4 },
+  { id: 'siyah', name: 'Mat siyah', spokes: 5, wide: 0.34, colour: 0x202327, big: 0.76, concave: 0.45 },
+  { id: 'krom', name: 'Krom', spokes: 8, style: 'dish', wide: 0.2, colour: 0xf2f5f8, big: 0.7, concave: 0.1 },
+  { id: 'yaris', name: 'Yarış', spokes: 10, wide: 0.14, colour: 0xd8b53a, big: 0.77, concave: 0.5, stripe: 0xf5a81c },
+  { id: 'turbin', name: 'Türbin', spokes: 9, wide: 0.24, twist: 0.42, colour: 0x5a5f66, big: 0.75, concave: 0.15 }
 ];
 
 export const PAINTS = [
-  { id: 'duz', name: 'Düz', roughness: 0.42, metalness: 0.18 },
-  { id: 'metalik', name: 'Metalik', roughness: 0.26, metalness: 0.6 },
-  { id: 'mat', name: 'Mat', roughness: 0.86, metalness: 0.04 },
-  { id: 'sedef', name: 'Sedef', roughness: 0.14, metalness: 0.85 }
+  { id: 'duz', name: 'Düz', roughness: 0.4, metalness: 0.1 },
+  { id: 'metalik', name: 'Metalik', roughness: 0.34, metalness: 0.62 },
+  { id: 'mat', name: 'Mat', roughness: 0.62, metalness: 0.2 },
+  { id: 'sedef', name: 'Sedef', roughness: 0.24, metalness: 0.8 }
 ];
 
 /**
@@ -171,16 +172,16 @@ export const MODS = [
   {
     key: 'tint', label: 'Cam filmi', group: 'görünüm',
     values: [
-      { v: 0, t: 'Yok', o: 0.66 }, { v: 1, t: 'Hafif', o: 0.5 },
-      { v: 2, t: 'Koyu', o: 0.3 }, { v: 3, t: 'Siyah', o: 0.12 }
+      { v: 0, t: 'Yok', o: 0.52 }, { v: 1, t: 'Hafif', o: 0.68 },
+      { v: 2, t: 'Koyu', o: 0.83 }, { v: 3, t: 'Siyah', o: 0.95 }
     ]
   },
   {
     key: 'spoiler', label: 'Spoyler', group: 'görünüm',
     values: [{ v: 0, t: 'Stok' }, { v: 1, t: 'Var' }, { v: 2, t: 'Yok' }],
     apply: (spec, o) => {
-      if (o.v === 1) { spec.spoiler = true; spec.grip *= 1.03; }
-      if (o.v === 2) spec.spoiler = false;
+      if (o.v === 1) { spec.wingAdded = true; spec.grip *= 1.03; }
+      if (o.v === 2) spec.wingRemoved = true;
     }
   },
   {
@@ -244,6 +245,8 @@ export function tunedSpec(base, tune) {
   };
   spec.rim = RIM_STYLES[tune.rim ?? 0] ?? RIM_STYLES[0];
   spec.paintStyle = PAINTS[tune.paint ?? 0] ?? PAINTS[0];
-  spec.glassOpacity = option(MODS.find((m) => m.key === 'tint'), tune.tint ?? 0).o ?? 0.66;
+  spec.glassOpacity = option(MODS.find((m) => m.key === 'tint'), tune.tint ?? 0).o ?? 0.52;
+  // how far the springs have moved the shell, for the model
+  spec.lift = Math.max(-0.09, Math.min(0.16, spec.rideHeight - base.rideHeight));
   return spec;
 }

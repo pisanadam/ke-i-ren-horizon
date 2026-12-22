@@ -84,40 +84,35 @@ function fold(x, y, z, seed) {
  * grille slat sharp while a door skin stays smooth.
  */
 function weldGroups(base, baseN, count) {
-  const byPos = new Map();
+  // group -> first vertex, vertex -> next in its group, group -> next at its spot
+  const head = new Int32Array(count).fill(-1);
+  const next = new Int32Array(count).fill(-1);
+  const beside = new Int32Array(count).fill(-1);
   const of = new Int32Array(count);
-  const members = [];
-
+  const byPos = new Map();
+  let n = 0;
   for (let i = 0; i < count; i++) {
-    const key = `${Math.round(base[i * 3] * WELD)}|${Math.round(base[i * 3 + 1] * WELD)}|` +
-      `${Math.round(base[i * 3 + 2] * WELD)}`;
-    let here = byPos.get(key);
-    if (!here) byPos.set(key, (here = []));
-
+    // one number for the place: cars fit well inside +-16 m
+    const key = ((Math.round(base[i * 3] * WELD) + 16384) * 32768 + Math.round(base[i * 3 + 1] * WELD) + 16384) * 32768 +
+      Math.round(base[i * 3 + 2] * WELD) + 16384;
+    const first = byPos.get(key);
     let g = -1;
-    if (baseN) {
-      const nx = baseN[i * 3];
-      const ny = baseN[i * 3 + 1];
-      const nz = baseN[i * 3 + 2];
-      for (const cand of here) {
-        const r = members[cand][0];
-        if (baseN[r * 3] * nx + baseN[r * 3 + 1] * ny + baseN[r * 3 + 2] * nz > 0.55) {
-          g = cand;
-          break;
-        }
-      }
-    } else if (here.length) {
-      g = here[0];
+    for (let c = first ?? -1; c >= 0; c = beside[c]) {
+      const r = head[c];
+      if (!baseN || baseN[r * 3] * baseN[i * 3] + baseN[r * 3 + 1] * baseN[i * 3 + 1] + baseN[r * 3 + 2] * baseN[i * 3 + 2] > 0.55) { g = c; break; }
     }
     if (g < 0) {
-      g = members.length;
-      members.push([]);
-      here.push(g);
+      g = n++;
+      head[g] = i;
+      beside[g] = first ?? -1;
+      byPos.set(key, g);
+    } else {
+      next[i] = next[head[g]];
+      next[head[g]] = i;
     }
-    members[g].push(i);
     of[i] = g;
   }
-  return { of, members, count: members.length };
+  return { of, head, next, count: n };
 }
 
 /** Panels that can be pushed in, on one built car. */
@@ -147,6 +142,16 @@ export class BodyDamage {
       geo.computeBoundingBox();
       if (geo.boundingBox) this.bounds.union(geo.boundingBox);
     });
+
+    // welding is the slow part; get it done before anything is hit
+    const later = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 60));
+    const weld = (i) => {
+      const p = this.panels[i];
+      if (!p || this.gone) return;
+      if (p.nrm && !p.groups) p.groups = weldGroups(p.base, p.baseN, p.pos.count);
+      later(() => weld(i + 1));
+    };
+    later(() => weld(0));
 
     const empty = this.bounds.isEmpty();
     this.midY = empty ? 0.7 : this.bounds.min.y +
@@ -288,12 +293,10 @@ export class BodyDamage {
       const g = groups.of[i];
       if (done[g]) continue;
       done[g] = 1;
-      const mem = groups.members[g];
       let sx = 0;
       let sy = 0;
       let sz = 0;
-      for (let m = 0; m < mem.length; m++) {
-        const v = mem[m];
+      for (let v = groups.head[g]; v >= 0; v = groups.next[v]) {
         sx += acc[v * 3];
         sy += acc[v * 3 + 1];
         sz += acc[v * 3 + 2];
@@ -301,8 +304,7 @@ export class BodyDamage {
       const len = Math.hypot(sx, sy, sz);
       if (len < 1e-9) continue;
       sx /= len; sy /= len; sz /= len;
-      for (let m = 0; m < mem.length; m++) {
-        const v = mem[m];
+      for (let v = groups.head[g]; v >= 0; v = groups.next[v]) {
         nrm[v * 3] = sx;
         nrm[v * 3 + 1] = sy;
         nrm[v * 3 + 2] = sz;

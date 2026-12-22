@@ -434,6 +434,7 @@ export class Settings {
     this._showHardware();
     g.clockScale = v.clockSpeed;
     g.shakeScale = v.camShake;
+    if (g.rig) g.rig.steady = !v.camShake;
     if (g.hud) g.hud.mph = !!v.units;
     g.radio?.setLevel(v.volMusic);
     if (g.profile && g.profile.free !== !!v.free) {

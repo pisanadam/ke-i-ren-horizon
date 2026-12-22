@@ -1,3 +1,4 @@
+import { styleFor } from '../vehicles/styles.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BLD, POINTS, coverAt, COVER } from './cityData.js';
@@ -598,23 +599,24 @@ function lampGeometry() {
  */
 function carShell(spec) {
   M.reset();
-  const L = spec.length / 2;
+  // the same sheet the full model is pressed from, so nothing jumps as you
+  // drive up to it
+  const S = styleFor(spec);
+  const C = S.cab;
   const W = spec.width / 2;
   const r = spec.wheelRadius;
-  const low = 0.17;
-  const belt = (spec.rideHeight ?? 0.24) + spec.bodyHeight;
-  const roof = belt + spec.cabinHeight;
-  const bonnet = belt - 0.1;
-  const f = (v, d) => (v === undefined ? d : v);
-  const cb = f(spec.cabinBack, -L * 0.6);
-  const cf = f(spec.cabinFront, L * 0.3);
+  const low = S.sill;
+  const Z = (f) => S.noseZ - f * S.len;
+  const deck = (f) => { const d = S.deck; let i = 1; while (i < d.length - 1 && d[i][0] < f) i++; const [p, q] = [d[i - 1], d[i]]; return p[1] + (q[1] - p[1]) * Math.min(1, Math.max(0, (f - p[0]) / (q[0] - p[0]))); };
+  const L = Z(0); const B = Z(1);
+  const top = 1 - C.tum * 0.55;
+  const bonnet = deck(0.03); const belt = deck(0.96);
   // side profile from the front bumper over the roof to the back, [z, y, half width]
   const P = [
-    [L, low + 0.05, W * 0.86], [L, bonnet - 0.24, W * 0.88], [L * 0.9, bonnet - 0.06, W * 0.94], [cf + 0.35, bonnet + 0.05, W],
-    [cf - 0.35, roof - 0.04, W * 0.8], [cb + 0.55, roof, W * 0.8], [cb + 0.02, belt + 0.06, W * 0.96],
-    [-L * 0.94, belt - 0.02, W * 0.95], [-L, belt - 0.22, W * 0.9], [-L, low + 0.08, W * 0.86]
+    [L, low + 0.05, W * 0.86], [L, bonnet - 0.12, W * 0.88], [Z(0.05), deck(0.05), W * 0.92], [Z(C.cowl), deck(C.cowl) + 0.02, W * 0.94],
+    [Z(C.head), C.yh, W * top], [Z(C.tail), C.yt, W * top], [Z(C.foot), deck(C.foot) + 0.02, W * 0.92],
+    [Z(0.985), belt, W * 0.93], [B, belt - 0.2, W * 0.9], [B, low + 0.08, W * 0.86]
   ];
-  if (cb < -L * 0.72) { P[5][0] = -L * 0.72; P[6][0] = -L * 0.93; P[7][0] = -L * 0.97; }
   const glass = new Set([3, 5]);
   for (let i = 0; i < P.length - 1; i++) {
     const a = P[i]; const b = P[i + 1];
@@ -622,8 +624,8 @@ function carShell(spec) {
     M.quad(-a[2], a[1], a[0], a[2], a[1], a[0], b[2], b[1], b[0], -b[2], b[1], b[0], 0, 0, 0, 0);
   }
   // flanks: from the sill to the waist, and the side glass above it
-  const waist = (z) => (z > cf + 0.35 ? bonnet - (z - cf - 0.35) * 0.08 : belt);
-  const sides = [-L, -L * 0.94, cb, cf + 0.35, L * 0.9, L];
+  const waist = (z) => deck((S.noseZ - z) / S.len) - 0.03;
+  const sides = [B, Z(0.96), Z(C.foot), Z(C.cowl), Z(0.05), L].filter((z, i, a) => i === 0 || z > a[i - 1] + 0.01);
   for (const s of [1, -1]) {
     for (let i = 0; i < sides.length - 1; i++) {
       const z0 = sides[i]; const z1 = sides[i + 1];
@@ -634,23 +636,23 @@ function carShell(spec) {
       if (s > 0) q.reverse();
       M.quad(...q[0], ...q[1], ...q[2], ...q[3], 0, 0, 0, 0);
     }
-    const g = [[s * W * 0.985, belt - 0.01, cb + 0.02], [s * W * 0.985, belt - 0.01, cf + 0.3], [s * W * 0.8, roof - 0.05, cf - 0.35], [s * W * 0.8, roof - 0.03, Math.max(cb + 0.5, -L * 0.72)]];
+    const g = [[s * W * 0.985, deck(C.foot) - 0.03, Z(C.foot)], [s * W * 0.985, deck(C.cowl) - 0.03, Z(C.cowl)], [s * W * top, C.yh, Z(C.head)], [s * W * top, C.yt, Z(C.tail)]];
     if (s > 0) g.reverse();
     M.colour(0x1d262e);
     M.quad(...g[0], ...g[1], ...g[2], ...g[3], 0, 0, 0, 0);
-    for (const wz of [spec.wheelBase / 2, -spec.wheelBase / 2]) wheel(s * (W - 0.02), r, wz, r, s);
+    for (const wz of [S.axF, S.axR]) wheel(s * (W - 0.02), r, wz, r, s);
     // lamps, front and back
     M.colour(0xe9eef0);
     M.box(0, 0, 0, s > 0 ? W * 0.5 : -W * 0.86, s > 0 ? W * 0.86 : -W * 0.5, bonnet - 0.3, bonnet - 0.16, L - 0.05, L + 0.015, 'f', 0);
     M.colour(0x8a1712);
-    M.box(0, 0, 0, s > 0 ? W * 0.56 : -W * 0.88, s > 0 ? W * 0.88 : -W * 0.56, belt - 0.34, belt - 0.18, -L - 0.015, -L + 0.05, 'b', 0);
+    M.box(0, 0, 0, s > 0 ? W * 0.56 : -W * 0.88, s > 0 ? W * 0.88 : -W * 0.56, belt - 0.3, belt - 0.14, B - 0.015, B + 0.05, 'b', 0);
   }
   M.colour(0x202326);
   M.box(0, 0, 0, -W * 0.8, W * 0.8, low, low + 0.2, L - 0.1, L + 0.02, 'ft', 0);
-  M.box(0, 0, 0, -W * 0.8, W * 0.8, low, low + 0.2, -L - 0.02, -L + 0.1, 'bt', 0);
+  M.box(0, 0, 0, -W * 0.8, W * 0.8, low, low + 0.2, B - 0.02, B + 0.1, 'bt', 0);
   M.colour(0xe8e8e4);
   M.box(0, 0, 0, -0.26, 0.26, low + 0.22, low + 0.33, L, L + 0.025, 'f', 0);
-  M.box(0, 0, 0, -0.26, 0.26, low + 0.3, low + 0.41, -L - 0.025, -L, 'b', 0);
+  M.box(0, 0, 0, -0.26, 0.26, low + 0.3, low + 0.41, B - 0.025, B, 'b', 0);
   return M.build();
 }
 
