@@ -27,6 +27,7 @@ const RICH_PAINT = TIER.tier !== 'mobile';
 /** Detail levels: the player's car gets the dense mesh, traffic a lighter one. */
 const QUALITY = {
   high: { rings: 58, pts: 36, cabRings: 28, cabPts: 30, wheelSeg: 32, blockSeg: 6, trim: true },
+  mid: { rings: 30, pts: 20, cabRings: 14, cabPts: 16, wheelSeg: 16, blockSeg: 3, trim: true },
   low: { rings: 16, pts: 12, cabRings: 8, cabPts: 10, wheelSeg: 9, blockSeg: 2, trim: false }
 };
 
@@ -1177,14 +1178,14 @@ const MATS = {
  * Full-detail car for the player: separate steerable front wheels and
  * light groups that can flare under braking or reversing.
  */
-export function createPlayerCar(spec, colourHex) {
-  const parts = buildCarParts(spec, 'high');
+export function createPlayerCar(spec, colourHex, quality = 'high') {
+  const parts = buildCarParts(spec, quality);
   const group = new THREE.Group();
   group.name = `car-${spec.id}`;
   // yaw about the world axis first, then lean with the ground underneath
   group.rotation.order = 'YXZ';
 
-  const paintMat = MATS.paint(RICH_PAINT);
+  const paintMat = MATS.paint(RICH_PAINT && quality === 'high');
   paintMat.color.setHex(colourHex);
   if (spec.paintStyle) {
     paintMat.roughness = spec.paintStyle.roughness;

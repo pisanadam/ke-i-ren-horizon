@@ -670,6 +670,24 @@ export class AudioEngine {
     }
   }
 
+  /** A camera going off: two clicks and the whine of the flash. */
+  shutter() {
+    this.blip(2400, 0.03, 0.12);
+    setTimeout(() => this.blip(1500, 0.04, 0.1), 70);
+    setTimeout(() => this.blip(3300, 0.5, 0.02), 90);
+  }
+
+  /** One rising note for every star. */
+  stars(n) {
+    for (let i = 0; i < n; i++) setTimeout(() => { this.blip([784, 988, 1319][i], 0.3, 0.09); this.blip([1568, 1976, 2637][i], 0.2, 0.03); }, 130 + i * 170);
+  }
+
+  /** @param {number} k 0 a nod, 1 well done, 2 you won */
+  fanfare(k) {
+    const run = [[523, 659], [523, 659, 784, 1047], [523, 659, 784, 1047, 784, 1047, 1319]][k] || [];
+    run.forEach((f, i) => setTimeout(() => { this.blip(f, 0.34, 0.09); this.blip(f / 2, 0.34, 0.06); }, i * 115));
+  }
+
   blip(freq = 660, len = 0.08, vol = 0.08) {
     if (!this.started) return;
     const ctx = this.ctx;

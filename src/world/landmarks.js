@@ -41,7 +41,7 @@ function tint(geo, colour) {
 }
 
 /** Small builder that accumulates tinted geometry in world space. */
-class Kit {
+export class Kit {
   constructor(origin, rot, size = 1) {
     this.solid = [];
     this.glass = [];

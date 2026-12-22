@@ -298,6 +298,12 @@ export class Traffic {
   /** 0 empties the roads, 1 is the normal amount. */
   setDensity(d) { this.density = Math.max(0, Math.min(1.5, d)); }
 
+  /** Closes the streets for a race: nobody but the field is out there. */
+  setClosed(on) {
+    this.closed = on;
+    if (on) for (const a of this.agents) if (a.active) this._retire(a);
+  }
+
   update(dt, playerVehicle) {
     this.time += dt;
     const net = this.world.network;
@@ -309,7 +315,7 @@ export class Traffic {
       if (Math.hypot(a.x - player.x, a.z - player.z) > DESPAWN) this._retire(a);
     }
     // the settings screen can thin the traffic out, or empty the roads
-    const wanted = Math.round(this.agents.length * this.density);
+    const wanted = this.closed ? 0 : Math.round(this.agents.length * this.density);
     let live = 0;
     for (const a of this.agents) if (a.active) live++;
     if (live > wanted) {

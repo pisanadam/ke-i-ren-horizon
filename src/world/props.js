@@ -153,7 +153,7 @@ export class Props {
           if (e.oneway && atA) continue;                 // nobody arrives this way
           const mouth = (atA ? e.mouthA : e.mouthB) + 5.2;
           if (e.length < mouth + 4) continue;
-          net.pointAlong(e, atA ? mouth : e.length - mouth, !atA, q);      // heading in
+          net.pointAlong(e, e.length - mouth, !atA, q);      // heading in
           const hw = e.width * 0.5;
           const x = q.x - q.dz * (hw + 0.45);
           const z = q.z + q.dx * (hw + 0.45);

@@ -7,7 +7,7 @@ import { clamp, wrapAngle } from '../util/math.js';
 
 const SEND_HZ = 15;
 /** What a co-op hit may name. */
-const HIT_KINDS = new Set(['bina', 'lamba', 'agac', 'park']);
+const HIT_KINDS = new Set(['bina', 'lamba', 'agac', 'park', 'durak', 'cop']);
 /**
  * How far in the past remote players are drawn.
  *

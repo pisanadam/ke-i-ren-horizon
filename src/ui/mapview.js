@@ -1,140 +1,214 @@
 import { clamp } from '../util/math.js';
-import { MAP } from '../world/mapData.js';
-import { drawFlag, peerColour } from './minimap.js';
+import { drawBadge, COLOURS } from './icons.js';
+import { peerColour } from './minimap.js';
+
+const MIN = 0.055;
+const MAX = 5;
 
 /**
- * Full-screen street map. Opens over the game, pans and zooms with mouse or
- * touch, and lets the player drop a destination marker that then shows up on
- * the minimap and as a heading arrow on the HUD.
+ * The map screen: every street and neighbourhood by name, the things there
+ * are to do, and the search that finds your own front door.
  */
 export class MapView {
-  constructor(plan, game) {
+  constructor(plan, game, book) {
     this.plan = plan;
     this.game = game;
-    this.el = document.getElementById('mapview');
-    this.canvas = document.getElementById('mapcanvas');
-    this.ctx = this.canvas.getContext('2d');
-    this.info = document.getElementById('map-info');
+    this.book = book;
+    const $ = (id) => document.getElementById(id);
+    this.el = $('mapview');
+    this.canvas = $('mapcanvas');
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
+    this.input = $('map-search');
+    this.list = $('map-results');
+    this.card = $('map-card');
 
     this.zoom = 0.24;                 // pixels per metre
     this.centre = { x: 0, z: 0 };
     this.open = false;
+    this.pick = null;
     this._dpr = Math.min(2, window.devicePixelRatio || 1);
     this._pointers = new Map();
     this._moved = 0;
-    this._pinchDist = 0;
 
     this._bindPointer();
+    $('map-close').addEventListener('click', () => this.game.closeMap());
+    $('map-centre').addEventListener('click', () => {
+      const p = this.game.me;
+      this.flyTo(p.x, p.z, Math.max(this.zoom, 0.8));
+    });
+    $('map-all').addEventListener('click', () => this.flyTo(0, 300, this._whole()));
+    $('map-in').addEventListener('click', () => this._zoomBy(1.5));
+    $('map-out').addEventListener('click', () => this._zoomBy(1 / 1.5));
 
-    // route through the game so it also comes out of the frozen map state
-    document.getElementById('map-close').addEventListener('click', () => this.game.closeMap());
-    document.getElementById('map-clear').addEventListener('click', () => {
-      this.game.setWaypoint(null);
-      this.draw();
+    this.input.addEventListener('input', () => this._search());
+    this.input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') this.list.querySelector('button')?.click();
+      if (e.key === 'Escape') { if (this.input.value) { this.input.value = ''; this._search(); } else this.game.closeMap(); }
     });
-    document.getElementById('map-centre').addEventListener('click', () => {
-      this.centre.x = this.game.vehicle.position.x;
-      this.centre.z = this.game.vehicle.position.z;
-      this.draw();
-    });
-    window.addEventListener('resize', () => { if (this.open) this._resize(); });
+    this.input.addEventListener('keyup', (e) => e.stopPropagation());
+    window.addEventListener('resize', () => { if (this.open) { this._resize(); this.draw(); } });
   }
 
+  // ---------------------------------------------------------------- search
+  _search() {
+    const text = this.input.value.trim();
+    this.list.innerHTML = '';
+    if (text.length < 2) { this.list.classList.add('hidden'); return; }
+    this.list.classList.remove('hidden');
+    this._select(null);
+    const found = this.book.find(text, 20);
+    if (!found.length) {
+      const p = document.createElement('p');
+      p.className = 'none';
+      p.textContent = 'Bulunamadı. Sokağın adını kısaltmadan dene ya da haritada evinin üstüne dokun.';
+      this.list.append(p);
+      return;
+    }
+    for (const it of found) {
+      const b = document.createElement('button');
+      const name = document.createElement('b');
+      name.textContent = it.door ? `${it.name} No: ${it.door}` : it.name;
+      const area = document.createElement('span');
+      area.textContent = [it.kind === 'sokak' && it.area ? `${it.area} Mah.` : it.area, it.note].filter(Boolean).join(' · ');
+      b.append(name, area);
+      b.addEventListener('click', () => {
+        this.input.blur();
+        this.list.classList.add('hidden');
+        this.flyTo(it.x, it.z, it.kind === 'mahalle' ? 0.5 : it.door ? 2.4 : 1.2);
+        this._select({ x: it.x, z: it.z, name: name.textContent, area: area.textContent, edges: it.edges });
+      });
+      this.list.append(b);
+    }
+  }
+
+  /** Opens the card for a place, or closes it. */
+  _select(p) {
+    this.pick = p;
+    this.card.classList.toggle('hidden', !p);
+    if (p) {
+      this.card.innerHTML = '';
+      const h = document.createElement('h3');
+      h.textContent = p.name;
+      const s = document.createElement('p');
+      s.textContent = p.area || '';
+      const row = document.createElement('div');
+      row.className = 'map-card-row';
+      const add = (label, cls, fn) => {
+        const b = document.createElement('button');
+        b.className = cls;
+        b.textContent = label;
+        b.addEventListener('click', fn);
+        row.append(b);
+      };
+      if (p.start) add(p.startLabel || 'BAŞLA', 'primary', () => { this.game.closeMap(); p.start(); });
+      add('IŞINLAN', p.start ? 'ghost-btn' : 'primary', () => this.game.goTo(p));
+      add('ROTA ÇİZ', 'ghost-btn', () => { this.game.setWaypoint(p); this.game.closeMap(); });
+      if (!p.start && p.kind !== 'ev') add('EVİM YAP', 'ghost-btn', () => { this.game.setHome(p); this._select({ ...p, kind: 'ev', area: 'Evin' }); });
+      this.card.append(h, s, row);
+    }
+    this.draw();
+  }
+
+  // --------------------------------------------------------------- pointer
   _bindPointer() {
     const c = this.canvas;
-
+    const gap = () => { const [a, b] = [...this._pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture?.(e.pointerId);
       this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      this._moved = 0;
-      if (this._pointers.size === 2) {
-        const [a, b] = [...this._pointers.values()];
-        this._pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
-      }
+      this._fly = null;
+      if (this._pointers.size === 1) this._moved = 0;
+      if (this._pointers.size === 2) this._pinch = gap();
+      this.input.blur();
     });
-
     c.addEventListener('pointermove', (e) => {
-      const prev = this._pointers.get(e.pointerId);
-      if (!prev) return;
-      const dx = e.clientX - prev.x;
-      const dy = e.clientY - prev.y;
+      const was = this._pointers.get(e.pointerId);
+      if (!was) return;
       this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
       if (this._pointers.size === 2) {
-        const [a, b] = [...this._pointers.values()];
-        const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (this._pinchDist > 0) {
-          this.zoom = clamp(this.zoom * (d / this._pinchDist), 0.06, 2.2);
-        }
-        this._pinchDist = d;
+        const d = gap();
+        if (this._pinch > 0) this.zoom = clamp(this.zoom * (d / this._pinch), MIN, MAX);
+        this._pinch = d;
         this._moved += 20;
       } else {
-        this.centre.x -= dx / this.zoom;
-        this.centre.z -= dy / this.zoom;
-        this._moved += Math.hypot(dx, dy);
+        this.centre.x -= (e.clientX - was.x) / this.zoom;
+        this.centre.z -= (e.clientY - was.y) / this.zoom;
+        this._moved += Math.abs(e.clientX - was.x) + Math.abs(e.clientY - was.y);
       }
       this.draw();
     });
-
     const release = (e) => {
-      if (!this._pointers.has(e.pointerId)) return;
-      const wasSingle = this._pointers.size === 1;
-      this._pointers.delete(e.pointerId);
-      if (this._pointers.size < 2) this._pinchDist = 0;
-      // a tap that did not drag drops a destination marker
-      if (wasSingle && this._moved < 8) {
-        const rect = this.canvas.getBoundingClientRect();
-        const p = this._screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-        this.game.setWaypoint(p);
-      }
-      this.draw();
+      if (!this._pointers.delete(e.pointerId)) return;
+      if (this._pointers.size || this._moved > 8 || e.type === 'pointercancel') return;
+      const r = c.getBoundingClientRect();
+      this._tap(e.clientX - r.left, e.clientY - r.top);
     };
     c.addEventListener('pointerup', release);
     c.addEventListener('pointercancel', release);
-
     c.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.zoom = clamp(this.zoom * (e.deltaY > 0 ? 0.88 : 1.14), 0.06, 2.2);
-      this.draw();
+      const r = c.getBoundingClientRect();
+      this._zoomBy(Math.exp(-e.deltaY * 0.0014), e.clientX - r.left, e.clientY - r.top);
     }, { passive: false });
   }
 
+  _tap(sx, sy) {
+    let best = null;
+    let bd = 20;
+    for (const m of this.game.markers()) {
+      const p = this._at(m.x, m.z);
+      const d = Math.hypot(p.x - sx, p.y - sy);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (best) { this._select({ x: best.x, z: best.z, name: best.name, area: best.line, kind: best.kind, start: best.start, startLabel: best.startLabel }); return; }
+    const x = this.centre.x + (sx - this._w / 2) / this.zoom;
+    const z = this.centre.z + (sy - this._h / 2) / this.zoom;
+    const d = this.book.describe(x, z);
+    this._select({ x, z, name: d.name, area: d.area ? `${d.area} Mah.` : '' });
+  }
+
+  /** Zooms about a point on the screen, the middle unless told otherwise. */
+  _zoomBy(k, sx = this._w / 2, sy = this._h / 2) {
+    const was = this.zoom;
+    this.zoom = clamp(was * k, MIN, MAX);
+    this.centre.x += (sx - this._w / 2) * (1 / was - 1 / this.zoom);
+    this.centre.z += (sy - this._h / 2) * (1 / was - 1 / this.zoom);
+    this.draw();
+  }
+
+  flyTo(x, z, zoom) {
+    this._fly = { x0: this.centre.x, z0: this.centre.z, k0: this.zoom, x, z, k: zoom, t: performance.now() };
+    this.draw();
+  }
+
+  _whole() { return clamp(Math.min(this._w, this._h) / 9400, MIN, 1); }
+
   _resize() {
-    const rect = this.canvas.getBoundingClientRect();
-    this.canvas.width = Math.round(rect.width * this._dpr);
-    this.canvas.height = Math.round(rect.height * this._dpr);
-    this._w = rect.width;
-    this._h = rect.height;
+    const r = this.canvas.getBoundingClientRect();
+    this.canvas.width = Math.round(r.width * this._dpr);
+    this.canvas.height = Math.round(r.height * this._dpr);
+    this._w = r.width;
+    this._h = r.height;
   }
 
-  _screenToWorld(sx, sy) {
-    return {
-      x: this.centre.x + (sx - this._w / 2) / this.zoom,
-      z: this.centre.z + (sy - this._h / 2) / this.zoom
-    };
+  _at(x, z) {
+    return { x: this._w / 2 + (x - this.centre.x) * this.zoom, y: this._h / 2 + (z - this.centre.z) * this.zoom };
   }
 
-  _worldToScreen(x, z) {
-    return {
-      x: this._w / 2 + (x - this.centre.x) * this.zoom,
-      y: this._h / 2 + (z - this.centre.z) * this.zoom
-    };
-  }
-
-  toggle() {
-    this.open ? this.close() : this.show();
-  }
-
-  show() {
+  /** @param {boolean} [seek] put the cursor straight in the search box */
+  show(seek = false) {
     this.open = true;
     this.el.classList.remove('hidden');
-    this.centre.x = this.game.vehicle.position.x;
-    this.centre.z = this.game.vehicle.position.z;
+    const p = this.game.me;
     this._resize();
-    // open showing the whole district, whatever the screen size
-    this.zoom = clamp(
-      Math.min(this._w, this._h) / (MAP.half * 2 + 240), 0.06, 2.2
-    );
+    this.centre.x = p.x;
+    this.centre.z = p.z;
+    this.zoom = clamp(this.zoom, 0.12, 0.6);
+    this._select(null);
+    this.list.classList.add('hidden');
+    this.input.value = '';
+    if (seek) this.input.focus();
     this.draw();
   }
 
@@ -142,184 +216,126 @@ export class MapView {
     this.open = false;
     this.el.classList.add('hidden');
     this._pointers.clear();
+    this.input.blur();
   }
 
+  /** Asks for a redraw; however many ask, one happens. */
   draw() {
-    if (!this.open) return;
+    if (!this.open || this._asked) return;
+    this._asked = true;
+    requestAnimationFrame(() => { this._asked = false; if (this.open) this._draw(); });
+  }
+
+  _draw() {
+    const f = this._fly;
+    if (f) {
+      const t = clamp((performance.now() - f.t) / 620, 0, 1);
+      const e = t * t * (3 - 2 * t);
+      // pulls back a little on the way, so a long hop reads as a journey
+      const far = Math.min(1.6, Math.hypot(f.x - f.x0, f.z - f.z0) * Math.min(f.k, f.k0) / 900);
+      this.zoom = Math.exp(Math.log(f.k0) + (Math.log(f.k) - Math.log(f.k0)) * e - Math.sin(e * Math.PI) * far);
+      this.zoom = clamp(this.zoom, MIN, MAX);
+      this.centre.x = f.x0 + (f.x - f.x0) * e;
+      this.centre.z = f.z0 + (f.z - f.z0) * e;
+      if (t >= 1) this._fly = null;
+      this.draw();
+    }
     const ctx = this.ctx;
     const W = this._w;
     const H = this._h;
+    const g = this.game;
     ctx.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#0b1017';
+    ctx.fillStyle = '#101d21';
     ctx.fillRect(0, 0, W, H);
-
-    // baked plan
-    const drawScale = this.zoom * (this.plan.world / this.plan.tile);
     ctx.save();
     ctx.translate(W / 2, H / 2);
-    ctx.scale(drawScale, drawScale);
-    const c = this.plan.toTile(this.centre.x, this.centre.z);
-    ctx.translate(-c.x, -c.y);
-    ctx.drawImage(this.plan.canvas, 0, 0);
+    const whole = this.plan.draw(ctx, this.centre.x, this.centre.z, this.zoom,
+      { x: W / 2 / this.zoom, z: H / 2 / this.zoom }, this._dpr, f ? 6 : 14);
+    if (!whole) this.draw();
+    ctx.scale(this.zoom, this.zoom);
+    ctx.translate(-this.centre.x, -this.centre.z);
+    ctx.lineJoin = ctx.lineCap = 'round';
+
+    // the streets driven so far, lit up
+    const known = g.discovery?.path;
+    if (known) {
+      ctx.strokeStyle = 'rgba(25,211,197,0.85)';
+      ctx.lineWidth = Math.max(4, 1.8 / this.zoom);
+      ctx.stroke(known);
+    }
+    if (this.pick?.edges) {
+      ctx.strokeStyle = '#f5a81c';
+      ctx.lineWidth = Math.max(7, 4 / this.zoom);
+      ctx.beginPath();
+      for (const id of this.pick.edges) g.network.edges[id].path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.z) : ctx.moveTo(p.x, p.z)));
+      ctx.stroke();
+    }
+    const route = g.route?.points;
+    if (route?.length > 1) {
+      ctx.beginPath();
+      route.forEach((q, i) => (i ? ctx.lineTo(q.x, q.z) : ctx.moveTo(q.x, q.z)));
+      ctx.strokeStyle = '#0c2a18';
+      ctx.lineWidth = 7.5 / this.zoom;
+      ctx.stroke();
+      ctx.strokeStyle = COLOURS.hedef;
+      ctx.lineWidth = 4 / this.zoom;
+      ctx.stroke();
+    }
     ctx.restore();
 
-    // Labels are placed greedily and anything that would collide with one
-    // already drawn is dropped, so a zoomed-out map stays readable.
-    const taken = [];
-    const fits = (x, y, w, h) => {
-      for (const r of taken) {
-        if (Math.abs(x - r.x) * 2 < w + r.w && Math.abs(y - r.y) * 2 < h + r.h) return false;
-      }
-      taken.push({ x, y, w, h });
-      return true;
-    };
+    this.plan.label(ctx, this.centre.x, this.centre.z, this.zoom, W, H);
 
-    // landmarks first — they win the space
+    const r = clamp(8 + this.zoom * 6, 9, 14);
+    for (const m of g.markers()) {
+      if (m.minor && this.zoom < 0.2) continue;
+      const p = this._at(m.x, m.z);
+      if (p.x < -20 || p.x > W + 20 || p.y < -20 || p.y > H + 20) continue;
+      drawBadge(ctx, m.kind, p.x, p.y, m.big ? r * 1.5 : r, { done: m.done });
+    }
+    if (g.waypoint) {
+      const p = this._at(g.waypoint.x, g.waypoint.z);
+      drawBadge(ctx, 'hedef', p.x, p.y, 13, { done: true });
+    }
+    if (this.pick) {
+      const p = this._at(this.pick.x, this.pick.z);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 17, 0, 7);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+
     ctx.textAlign = 'center';
-    ctx.font = '700 11.5px Inter, system-ui, sans-serif';
-    for (const l of this.plan.landmarks) {
-      const p = this._worldToScreen(l.x, l.z);
-      if (p.x < -80 || p.x > W + 80 || p.y < -50 || p.y > H + 50) continue;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffb347';
-      ctx.fill();
-      ctx.lineWidth = 1.4;
-      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-      ctx.stroke();
-      const w = ctx.measureText(l.name).width + 10;
-      if (fits(p.x, p.y - 12, w, 15)) {
-        ctx.fillStyle = '#ffdcaa';
-        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-        ctx.lineWidth = 3;
-        ctx.strokeText(l.name, p.x, p.y - 12);
-        ctx.fillText(l.name, p.x, p.y - 12);
-      }
-    }
-
-    // neighbourhood names fill whatever is left
-    ctx.font = '600 10.5px Inter, system-ui, sans-serif';
-    for (const zn of this.plan.zones) {
-      const p = this._worldToScreen(zn.x, zn.z);
-      if (p.x < -60 || p.x > W + 60 || p.y < -40 || p.y > H + 40) continue;
-      const label = zn.name.toUpperCase();
-      const w = ctx.measureText(label).width + 10;
-      if (!fits(p.x, p.y, w, 14)) continue;
-      ctx.fillStyle = 'rgba(176,196,222,0.8)';
-      ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.font = "600 13px 'TG Condensed', sans-serif";
+    for (const pl of g.coop?.peers?.values?.() ?? []) {
+      if (pl.mapX === null) continue;
+      const p = this._at(pl.mapX, pl.mapZ);
+      arrow(ctx, p.x, p.y, pl.mapYaw, 8, peerColour(pl));
+      ctx.strokeStyle = 'rgba(0,0,0,.8)';
       ctx.lineWidth = 3;
-      ctx.strokeText(label, p.x, p.y);
-      ctx.fillText(label, p.x, p.y);
+      const name = (pl.name || '').slice(0, 14);
+      ctx.strokeText(name, p.x, p.y - 13);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(name, p.x, p.y - 13);
     }
-
-    // traffic
-    ctx.fillStyle = 'rgba(127,212,255,0.85)';
-    this.game.traffic.forEachActive((a) => {
-      const p = this._worldToScreen(a.x, a.z);
-      if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) return;
-      ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
-    });
-
-    // the people you are playing with, with their names on
-    const peers = this.game.coop?.peers;
-    if (peers && peers.size) {
-      ctx.font = '700 11px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'alphabetic';
-      for (const pl of peers.values()) {
-        if (pl.mapX === null) continue;
-        const p = this._worldToScreen(pl.mapX, pl.mapZ);
-        if (p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) continue;
-        const tint = peerColour(pl);
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(-pl.mapYaw + Math.PI);
-        ctx.beginPath();
-        ctx.moveTo(0, -8);
-        ctx.lineTo(5, 6.5);
-        ctx.lineTo(0, 3.6);
-        ctx.lineTo(-5, 6.5);
-        ctx.closePath();
-        ctx.fillStyle = tint;
-        ctx.strokeStyle = 'rgba(6,12,20,0.9)';
-        ctx.lineWidth = 1.4;
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-        const name = (pl.name || '').slice(0, 14);
-        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-        ctx.lineWidth = 3;
-        ctx.strokeText(name, p.x, p.y - 12);
-        ctx.fillStyle = tint;
-        ctx.fillText(name, p.x, p.y - 12);
-      }
-    }
-
-    const v = this.game.vehicle;
-    const wp = this.game.waypoint;
-
-    // the suggested route, drawn along the actual streets
-    const route = this.game.route;
-    if (route && route.points.length > 1) {
-      ctx.save();
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      route.points.forEach((q, i) => {
-        const s = this._worldToScreen(q.x, q.z);
-        i === 0 ? ctx.moveTo(s.x, s.y) : ctx.lineTo(s.x, s.y);
-      });
-      ctx.strokeStyle = 'rgba(6,26,14,0.85)';
-      ctx.lineWidth = 7;
-      ctx.stroke();
-      ctx.strokeStyle = '#5ce08a';
-      ctx.lineWidth = 3.5;
-      ctx.stroke();
-      ctx.restore();
-    } else if (wp) {
-      // no road route found — fall back to the straight line
-      const a = this._worldToScreen(v.position.x, v.position.z);
-      const b = this._worldToScreen(wp.x, wp.z);
-      ctx.save();
-      ctx.setLineDash([7, 6]);
-      ctx.strokeStyle = 'rgba(92,224,138,0.8)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.restore();
-    }
-    if (wp) {
-      const b = this._worldToScreen(wp.x, wp.z);
-      drawFlag(ctx, b.x, b.y);
-    }
-
-    // the car
-    const p = this._worldToScreen(v.position.x, v.position.z);
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(-v.yaw + Math.PI);
-    ctx.beginPath();
-    ctx.moveTo(0, -11);
-    ctx.lineTo(7, 9);
-    ctx.lineTo(0, 5);
-    ctx.lineTo(-7, 9);
-    ctx.closePath();
-    ctx.fillStyle = '#ff8a3d';
-    ctx.strokeStyle = '#1b1005';
-    ctx.lineWidth = 1.5;
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    if (this.info) {
-      this.info.textContent = wp
-        ? (route
-          ? `Hedef: ${(route.length / 1000).toFixed(1)} km yol · ${route.legs.length} manevra`
-          : `Hedef: ${Math.round(Math.hypot(wp.x - v.position.x, wp.z - v.position.z))} m — haritaya dokunarak taşı`)
-        : 'Hedef koymak için haritaya dokun · sürükle = kaydır · çift parmak = yakınlaştır';
-    }
+    const me = g.me;
+    const p = this._at(me.x, me.z);
+    arrow(ctx, p.x, p.y, me.yaw, 12, '#f7f1e5');
   }
+}
+
+/** The pointer that stands for a car: nose the way the car is facing. */
+export function arrow(ctx, x, y, yaw, r, fill) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.PI - yaw);
+  ctx.beginPath();
+  ctx.moveTo(0, -r); ctx.lineTo(r * 0.72, r * 0.8); ctx.lineTo(0, r * 0.42); ctx.lineTo(-r * 0.72, r * 0.8);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = '#14110f';
+  ctx.lineWidth = 1.8;
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 }

@@ -8,6 +8,8 @@ import { Buildings } from './buildings.js';
 import { Trees } from './trees.js';
 import { Props } from './props.js';
 import { buildLandmarks, buildTeleferik } from './landmarks.js';
+import { Signs } from './signs.js';
+import { Festival } from './festival.js';
 import { paintSkins, setCityNight } from './facades.js';
 import { ColliderGrid } from './colliders.js';
 import { QUALITY } from '../quality.js';
@@ -71,6 +73,10 @@ export class City {
     this.scene.add(this.trees.group);
     this.props = new Props(this.network, this.ground, this.colliders, this.breakables, this.streamer);
     this.scene.add(this.props.group);
+    this.signs = new Signs(this.network, this.ground, this.props, this.streamer);
+    this.scene.add(this.signs.group);
+    this.festival = new Festival(this.network, this.ground, this.colliders);
+    this.scene.add(this.festival.group);
     this._base = this.streamer.layers.map((L) => L.radius);
     await step(1, 'Mahalleler yerleşiyor…');
   }
@@ -119,5 +125,7 @@ export class City {
     setCityNight(v);
     this.props.setNight(v);
     this.landmarks.setNight(v);
+    this.signs.setNight(v);
+    this.festival.setNight(v);
   }
 }

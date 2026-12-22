@@ -6,6 +6,7 @@ const ACTION_KEYS = {
   KeyT: 'time',
   KeyN: 'teleport',
   KeyM: 'map',
+  KeyB: 'radio',
   KeyG: 'garage',
   KeyY: 'races',
   KeyV: 'lights',

@@ -13,10 +13,10 @@ import { PedestrianCrowd } from './world/pedestrianCrowd.js';
 import { SPAWN_POINTS, LANDMARKS, FESTIVAL } from './world/mapData.js';
 import { coverAt, COVER, quarterAt } from './world/cityData.js';
 import { findRoute, TURN_LABEL, TURN_ARROW } from './world/route.js';
-import {
-  RaceGates, RaceSession, prepareAll, loadBests, saveBest,
-  medalFor, formatTime, formatDelta, MEDAL
-} from './race.js';
+import { Profile } from './game/profile.js';
+import { Play } from './game/play.js';
+import { Radio } from './radio.js';
+import { AddressBook } from './ui/search.js';
 
 import { createPlayerCar, sillHeight } from './vehicles/carModel.js';
 import { Vehicle } from './vehicles/vehicle.js';
@@ -76,13 +76,11 @@ class Game {
     this.waypoint = null;
     this.clockScale = 1;
     this.shakeScale = 1;
-    this.useMph = false;
+    
     this.canWreck = true;
-    this.race = null;          // the attempt in progress, if any
-    this.racePlan = null;      // every race this map can hold, prepared once
-    this.raceBests = loadBests();
-    this._raceResultT = 0;
-    this._raceGoHide = 0;
+    this.profile = new Profile();
+    /** Whoever the player is right now, for the maps. */
+    this.me = { x: 0, z: 0, yaw: 0, speed: 0 };
     this._ambientAcc = 0;
     /**
      * Dynamic resolution.
@@ -229,7 +227,12 @@ class Game {
     this.hud = new Hud();
     this.plan = new MapPlan(this.network);
     this.minimap = new MiniMap(this.plan);
-    this.mapView = new MapView(this.plan, this);
+    this.book = new AddressBook(this.network);
+    this.play = new Play(this);
+    this.radio = new Radio(this.audio);
+    await step(74, 'Yarışlar kuruluyor…');
+    this.play.prepare();
+    this.mapView = new MapView(this.plan, this, this.book);
 
     // the player character: Ankara's own, and the one you step out as
     this.onFoot = new OnFoot(this.world, {
@@ -238,25 +241,21 @@ class Game {
     });
     this.scene.add(this.onFoot.group);
 
-    this._setupPlayer(CARS[0], CARS[0].colours[0]);
-    this._setupHeadlights();
-
     this.menu = new Menu({
+      profile: this.profile,
       onSelect: () => this._setupPlayer(this.menu.spec, this.menu.colour, true),
       onColour: (colour) => this.playerCar.setColour(colour),
-      getSpec: () => this.menu.spec,
       onDrive: () => this.startDriving()
     });
-
-    this._setupPlayer(this.menu.spec, this.menu.colour, false);
+    this.menu.onBuy = (car) => { this.hud.showToast(`${car.name} artık senin`, 2.4); this.audio.fanfare(1); };
+    this._setupPlayer(this.menu.spec, this.menu.colour);
+    this._setupHeadlights();
 
     this.settings = new Settings(this);
     this.settings.applyAll();
     this.coop = new Coop(this);
     this._bindCoop();
     this._joinPublicWorld();
-    this.raceGates = new RaceGates(this.scene);
-    this._bindRaces();
     this._bindMetro();
 
     document.getElementById('btn-fullscreen').addEventListener('click', () => this.toggleFullscreen());
@@ -264,6 +263,14 @@ class Game {
     document.getElementById('btn-pause-settings').addEventListener('click', () => this.openSettings());
     document.getElementById('btn-resume').addEventListener('click', () => this.resume());
     document.getElementById('btn-garage').addEventListener('click', () => this.toGarage());
+    document.getElementById('btn-map').addEventListener('click', () => this.openMap());
+    document.getElementById('btn-home').addEventListener('click', () => this.goHome());
+    document.getElementById('btn-races').addEventListener('click', () => this.openRaces());
+    document.getElementById('btn-menu-races').addEventListener('click', () => this.openRaces());
+    document.getElementById('btn-menu-map').addEventListener('click', () => this.openMap());
+    document.getElementById('btn-find').addEventListener('click', () => this.openMap(true));
+    document.getElementById('btn-menu-settings').addEventListener('click', () => this.openSettings());
+    document.getElementById('prompt').addEventListener('pointerup', () => this.input.actions.add('interact'));
     // pointerup, not click: the double-tap guard can swallow the synthetic
     // click that follows a fast tap, and the minimap is tapped in a hurry
     this.minimap.canvas.addEventListener('pointerup', () => this.openMap());
@@ -497,15 +504,60 @@ class Game {
   }
 
   // -------------------------------------------------------------- waypoint
-  setWaypoint(p) {
-    this.waypoint = p ? { x: p.x, z: p.z } : null;
+  setWaypoint(p, quiet = false) {
+    this.waypoint = p ? { x: p.x, z: p.z, name: p.name } : null;
     this._buildRoute();
-    const el = document.getElementById('waypoint');
-    el.classList.toggle('hidden', !this.waypoint);
-    if (this.waypoint) {
-      this.hud.showToast('Hedef işaretlendi', 1.8);
+    if (this.waypoint && !quiet) {
+      this.hud.showToast(p.name ? `Rota çizildi: ${p.name}` : 'Rota çizildi', 1.8);
       this.audio.blip(760, 0.1, 0.06);
     }
+  }
+
+  // ------------------------------------------------------- places and home
+  /** Straight there, from wherever you are, title page included. */
+  async goTo(p) {
+    this.play.abortRace(null);
+    if (this.state === 'map') this.closeMap();
+    if (this.state === 'garage') { this.startDriving({ at: p }); return; }
+    if (this.state === 'paused') this.resume();
+    if (this.state === 'foot') this._enterCar();
+    await this._travelTo(p.x, p.z, this.vehicle.yaw, p.name || '');
+    this.hud.showToast(p.name || 'Geldin', 2.2);
+  }
+
+  setHome(p) {
+    this.profile.d.home = { x: p.x, z: p.z, name: p.name, area: p.area || '' };
+    this.profile.flush();
+    this.play._marks = null;
+    this._homeText();
+    this.audio.fanfare(0);
+  }
+
+  goHome() {
+    const h = this.profile.d.home;
+    if (!h) { this.openMap(true); return; }
+    this.goTo(h);
+  }
+
+  _homeText() {
+    const h = this.profile.d.home;
+    document.getElementById('drive-from').textContent = h ? `Evinden başla: ${h.name}` : 'Festivalden başla';
+    document.getElementById('btn-home').textContent = h ? 'EVE GİT' : 'EVİNİ BUL';
+  }
+
+  // what the maps read
+  get race() { return this.play?.race; }
+
+  get rivals() { return this.play?.rivals; }
+
+  get discovery() { return this.play?.discovery; }
+
+  markers() { return this.play.markers(); }
+
+  _whereAmI() {
+    const { me } = this;
+    const a = this.state === 'foot' || (this.state === 'map' && this._beforeMap === 'foot') ? this.onFoot : this.vehicle;
+    me.x = a.position.x; me.z = a.position.z; me.yaw = a.yaw; me.speed = a === this.vehicle ? a.speed : 0;
   }
 
   /**
@@ -549,6 +601,8 @@ class Game {
         this.hud.showToast('Araç hurda · R ile yenisini al', 1.6);
         return;
       }
+      const offer = this.play.offer();
+      if (offer?.act) { offer.act(); return; }
       if (Math.abs(this.vehicle.speedKmh) > 6) {
         this.hud.showToast('Önce dur', 1.2);
         return;
@@ -567,7 +621,10 @@ class Game {
   }
 
   _exitCar() {
-    this.abortRace('Yarış bitti · araçtan indin');
+    this.play.abortRace('Yarış bitti, araçtan indin');
+    this.play.skills.reset();
+    this.hud.setSkill(this.play.skills);
+    this.hud.setZone(null);
     this.state = 'foot';
     this.input.releaseAll();
     this.onFoot.exit(this.vehicle);
@@ -591,8 +648,8 @@ class Game {
     const el = document.getElementById('prompt');
     if (!el) return;
     let text = '';
-    if (this.state === 'driving' && Math.abs(this.vehicle.speedKmh) < 6) {
-      text = 'E — araçtan in';
+    if (this.state === 'driving') {
+      text = this.play.offer()?.text || '';
     } else if (this.state === 'foot') {
       if (this.onFoot.nearestCar(this.vehicle)) text = 'E — araca bin';
       else {
@@ -697,7 +754,7 @@ class Game {
   _updateNav(dt) {
     const el = document.getElementById('nav');
     if (!el) return;
-    if (!this.route || !this.waypoint) {
+    if (!this.route || !this.waypoint || this.race) {
       el.classList.add('hidden');
       return;
     }
@@ -787,7 +844,7 @@ class Game {
       const badge = document.getElementById('coop-badge');
       if (badge) {
         badge.classList.toggle('on', this.coop.active);
-        badge.textContent = `👥 ${this.coop.count}`;
+        badge.textContent = `${this.coop.count} kişi`;
       }
     };
     this.coop.onChange = refresh;
@@ -891,293 +948,29 @@ class Game {
   }
 
   // ------------------------------------------------------------------ races
-  /**
-   * The race list and the buttons around it.
-   *
-   * The routes are only prepared the first time the list is opened: every one
-   * of them costs a handful of Dijkstra runs to measure, and a player who
-   * never opens the list should not pay for that at load.
-   */
-  _bindRaces() {
-    const el = document.getElementById('races');
-    const list = document.getElementById('race-list');
-    const quit = document.getElementById('races-quit');
-
-    const close = () => {
-      el.classList.add('hidden');
-      this.input?.clearActions();
-    };
-
-    const render = () => {
-      if (!this.racePlan) this.racePlan = prepareAll(this.network, this.colliders);
-      list.innerHTML = '';
-      for (const r of this.racePlan) {
-        const best = this.raceBests[r.def.id];
-        const medal = best ? medalFor(best.time, r.par) : null;
-        const item = document.createElement('button');
-        item.className = 'race-item';
-        item.innerHTML = `
-          <span class="ri-medal">${medal ? MEDAL[medal].icon : '🏁'}</span>
-          <span class="ri-body">
-            <b class="ri-name">${r.def.name}</b>
-            <span class="ri-blurb">${r.def.blurb}</span>
-            <span class="ri-len">${(r.length / 1000).toFixed(1)} km · ${r.checkpoints.length} kapı</span>
-          </span>
-          <span class="ri-num">
-            <span><i>hedef</i><b>${formatTime(r.par)}</b></span>
-            <span><i>rekorun</i><b class="${best ? 'has' : ''}">${best ? formatTime(best.time) : '—'}</b></span>
-          </span>`;
-        item.addEventListener('click', () => { close(); this.startRace(r); });
-        list.appendChild(item);
-      }
-      if (!this.racePlan.length) {
-        list.innerHTML = '<li class="ri-blurb">Bu haritada sürülebilir yarış bulunamadı.</li>';
-      }
-      quit.classList.toggle('hidden', !this.race);
-    };
-
-    this.openRaces = () => {
-      if (this.state === 'map') this.closeMap();
-      if (this.state === 'driving') this.pause();
-      if (this.state === 'garage') return;
-      this.input?.releaseAll();
-      el.classList.remove('hidden');
-      render();
-    };
-    this.closeRaces = close;
-    document.getElementById('btn-races').addEventListener('click', () => this.openRaces());
-    document.getElementById('races-close').addEventListener('click', close);
-    quit.addEventListener('click', () => { this.abortRace('Yarış bırakıldı'); close(); });
+  openRaces() {
+    if (this.state === 'map') this.closeMap();
+    if (this.state === 'driving' || this.state === 'foot') this.pause();
+    this.input.releaseAll();
+    this.play.openRaces();
   }
 
-  /** Puts the car on the line and starts the count-in. */
-  async startRace(prepared, invited = false) {
-    if (this.state === 'paused') this.resume();
-    if (this.state === 'foot') this._enterCar();
-    if (this.state !== 'driving') return;
+  closeRaces() { this.play.closeRaces(); }
 
-    this.abortRace(null);
-    this._wpBeforeRace = this.waypoint;
-    this._raceBoard = [];
-    this._raceBoardId = prepared.def.id;
-    // the room drives whatever race one of them picked
-    if (!invited) this.coop?.sendRaceStart(prepared.def.id);
+  onRaceInvite(id, who) { this.play.invite(id, who); }
 
-    const first = prepared.checkpoints[0];
-    const yaw = Math.atan2(first.x - prepared.start.x, first.z - prepared.start.z);
-    this._repairCar();
-    await this._travelTo(prepared.start.x, prepared.start.z, yaw, prepared.def.name, this.coop?.gridSlot?.() ?? 0);
-    if (this.state !== 'driving') return;
+  onRaceFinish(id, time, who) { this.play.onRaceFinish(id, time, who); }
 
-    this.race = new RaceSession(prepared);
-    this.raceGates.show();
-    this.raceGates.update(0, prepared.checkpoints, 0, this.ground);
-    document.getElementById('race-hud').classList.remove('hidden');
-    document.getElementById('hud').classList.add('racing');
-    document.getElementById('race-title').textContent = prepared.def.name;
-    document.getElementById('race-result').classList.add('hidden');
-    this._raceResultT = 0;
-    this._raceAimAt(first);
-    this.hud.showToast(`${prepared.def.name} · hedef ${formatTime(prepared.par)}`, 2.6);
-  }
-
-  /** A room-mate picked a race; drive the same one. */
-  onRaceInvite(id, who) {
-    if (!this.racePlan) this.racePlan = prepareAll(this.network, this.colliders);
-    const prepared = this.racePlan.find((r) => r.def.id === id);
-    if (!prepared) return;
-    if (this.race?.race.def.id === id && this.race.running) return;
-    this.closeRaces?.();
-    this.startRace(prepared, true);
-    this.hud.showToast(`${who} yarışa çağırdı · ${prepared.def.name}`, 3);
-  }
-
-  /**
-   * Somebody else crossed the last gate.
-   *
-   * The board is keyed on the race rather than on there being a run in
-   * progress: whoever finishes first is done and watching, and that is
-   * exactly when the other times matter most.
-   */
-  onRaceFinish(id, time, who) {
-    if (this._raceBoardId !== id) return;
-    this._raceBoard = this._raceBoard || [];
-    if (this._raceBoard.some((r) => r.name === who && Math.abs(r.time - time) < 0.005)) return;
-    this._raceBoard.push({ name: who, time });
-    this._raceBoard.sort((a, b) => a.time - b.time);
-    this.hud.showToast(`${who} bitirdi · ${formatTime(time)}`, 3);
-    this.audio.blip(520, 0.14, 0.06);
-  }
-
-  /** Points the navigation at a gate without the "destination set" ceremony. */
-  _raceAimAt(cp) {
-    this.waypoint = { x: cp.x, z: cp.z };
-    this._buildRoute();
-    document.getElementById('waypoint').classList.add('hidden');
-  }
-
-  /** Ends an attempt early. `msg` null means "no announcement, just clear". */
-  abortRace(msg = 'Yarış iptal edildi') {
-    if (!this.race) return;
-    this.race = null;
-    this.raceGates.hide();
-    document.getElementById('race-hud').classList.add('hidden');
-    document.getElementById('hud').classList.remove('racing', 'with-rivals');
-    document.getElementById('race-count').classList.add('hidden');
-    this.waypoint = this._wpBeforeRace || null;
-    this._wpBeforeRace = null;
-    this._buildRoute();
-    document.getElementById('waypoint').classList.toggle('hidden', !this.waypoint);
-    if (msg) this.hud.showToast(msg, 2.2);
-  }
-
-  /** The clock, the gates, and what a passed gate is worth. */
-  _updateRace(dt) {
-    const card = document.getElementById('race-result');
-    if (this._raceResultT > 0) {
-      this._raceResultT -= dt;
-      if (this._raceResultT <= 0) card.classList.add('hidden');
-    }
-    const race = this.race;
-    if (!race) return;
-
-    // a wreck is the end of the attempt, whatever the clock says
-    if (this.vehicle.dead) {
-      this.abortRace(null);
-      this._showRaceResult({ time: null, title: 'Araç hurdaya çıktı' });
-      return;
-    }
-
+  /** Paper over the bonnet of whoever won. */
+  confetti() {
     const p = this.vehicle.position;
-    const event = race.update(dt, p.x, p.z);
-    const count = document.getElementById('race-count');
-
-    if (race.state === 'countdown') {
-      count.classList.remove('hidden');
-      if (event === 'tick') {
-        count.innerHTML = `<b>${Math.ceil(race.countdown)}</b>`;
-        this.audio.blip(620, 0.14, 0.07);
-      }
-    } else if (event === 'go') {
-      count.innerHTML = '<b>BAŞLA!</b>';
-      this.audio.blip(980, 0.22, 0.09);
-      this._raceGoHide = 0.7;
-    }
-    if (this._raceGoHide > 0) {
-      this._raceGoHide -= dt;
-      if (this._raceGoHide <= 0) count.classList.add('hidden');
-    }
-
-    if (event === 'gate' || event === 'finish') {
-      const best = this.raceBests[race.race.def.id];
-      const ref = best?.splits?.[race.index - 1];
-      race.delta = Number.isFinite(ref) ? race.time - ref : null;
-      this.audio.blip(event === 'finish' ? 1180 : 860, 0.16, 0.08);
-    }
-    if (event === 'gate') this._raceAimAt(race.target);
-
-    if (event === 'finish') {
-      const def = race.race.def;
-      const time = race.time;
-      const prev = this.raceBests[def.id];
-      const record = !prev || time < prev.time;
-      if (record) saveBest(this.raceBests, def.id, time, race.splits);
-      const medal = medalFor(time, race.race.par);
-      // whoever was still out on the road is behind me by definition
-      const field = 1 + (this.coop?.racers(def.id).length ?? 0) + (this._raceBoard?.length ?? 0);
-      const place = 1 + (this._raceBoard?.filter((r) => r.time < time).length ?? 0);
-      this.coop?.sendRaceFinish(def.id, time);
-      // my own run goes on the board too, so a later finisher lands beside it
-      this._raceBoard = this._raceBoard || [];
-      this._raceBoard.push({ name: 'Sen', time, me: true });
-      this._raceBoard.sort((a, b) => a.time - b.time);
-      this.abortRace(null);
-      this._showRaceResult({
-        time, title: def.name, medal, record, prevBest: prev?.time,
-        place: field > 1 ? place : 0, field
+    for (let i = 0; i < 46; i++) {
+      this.rigid.spawn({
+        x: p.x + (Math.random() - 0.5) * 7, y: p.y + 4 + Math.random() * 3, z: p.z + (Math.random() - 0.5) * 7,
+        hx: 0.09, hy: 0.01, hz: 0.14, mass: 0.05, vx: this.vehicle.velocity.x * 0.8, vy: 2 + Math.random() * 3, vz: this.vehicle.velocity.z * 0.8,
+        sx: Math.random() * 12, sy: Math.random() * 12, sz: Math.random() * 12, colour: [0xf5a81c, 0xd9263e, 0x10b7ac, 0xf7f1e5][i % 4], fadeAt: 5, fadeFor: 1
       });
-      return;
     }
-
-    this.raceGates.update(dt, race.race.checkpoints, race.index, this.ground);
-    this._raceHud(race);
-  }
-
-  _raceHud(race) {
-    document.getElementById('race-time').textContent =
-      race.state === 'countdown' ? formatTime(0) : formatTime(race.time);
-    document.getElementById('race-cp').textContent = `${race.index}/${race.total}`;
-    document.getElementById('race-next').textContent = race.target?.name || '';
-    const d = document.getElementById('race-delta');
-    if (race.delta === null) {
-      d.textContent = '';
-    } else {
-      d.textContent = formatDelta(race.delta);
-      d.classList.toggle('ahead', race.delta < 0);
-      d.classList.toggle('behind', race.delta >= 0);
-    }
-    const dist = document.getElementById('race-dist');
-    const m = race.dist;
-    dist.textContent = race.state === 'countdown' ? ''
-      : (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
-    this._raceRivals(race);
-  }
-
-  /**
-   * The running order, when there is somebody to be in front of.
-   *
-   * Ranked on gates passed first and the distance to the next gate second,
-   * which is the only ordering that stays right on a route that doubles back
-   * on itself — the two cars can be close together on the map and a whole
-   * gate apart in the race.
-   */
-  _raceRivals(race) {
-    const el = document.getElementById('race-rivals');
-    if (!el) return;
-    const id = race.race.def.id;
-    const others = this.coop?.racers(id) ?? [];
-    const done = this._raceBoard ?? [];
-    const hud = document.getElementById('hud');
-    if (!others.length && !done.length) {
-      el.classList.add('hidden');
-      hud.classList.remove('with-rivals');
-      return;
-    }
-    hud.classList.add('with-rivals');
-    const rows = [
-      ...done.map((r) => ({ name: r.name, cp: 999, dist: 0, done: true })),
-      { name: 'Sen', cp: race.index, dist: race.dist, me: true },
-      ...others.map((r) => ({ name: r.name, cp: r.cp, dist: r.dist }))
-    ];
-    rows.sort((a, b) => (b.cp - a.cp) || (a.dist - b.dist));
-    el.classList.remove('hidden');
-    el.innerHTML = rows.map((r, i) =>
-      `<span class="${r.me ? 'me' : ''}">${i + 1}. ${r.name}${r.done ? ' ✔' : ` ${r.cp}/${race.total}`}</span>`
-    ).join('');
-  }
-
-  /** The card that says how it went, for a few seconds. */
-  _showRaceResult({ time, title, medal = null, record = false, prevBest = null, place = 0, field = 1 }) {
-    const card = document.getElementById('race-result');
-    const icon = time === null ? '💥' : (medal ? MEDAL[medal].icon : '🏁');
-    let note = '';
-    if (time === null) note = 'Yarış yarıda kaldı';
-    else if (record && prevBest) note = `Yeni rekor · ${formatDelta(time - prevBest)} sn`;
-    else if (record) note = 'İlk kez bitirdin';
-    else note = `Rekorun ${formatTime(prevBest)}`;
-    card.innerHTML = `
-      <div class="rr-medal">${icon}</div>
-      <h3>${title}</h3>
-      ${place ? `<div class="rr-place">${place}. / ${field}</div>` : ''}
-      <div class="rr-time">${time === null ? '--:--' : formatTime(time)}</div>
-      <p class="rr-note${record && time !== null ? ' best' : ''}">${note}</p>`;
-    card.classList.remove('hidden');
-    this._raceResultT = 6;
-    if (time === null) return;
-    this.hud.showToast(
-      place === 1 && field > 1 ? 'Birinci bitirdin!'
-        : (medal ? `${MEDAL[medal].label} madalya!` : 'Yarış bitti'), 2.6
-    );
   }
 
   toggleFullscreen() {
@@ -1198,57 +991,74 @@ class Game {
     this.input?.clearActions();
   }
 
-  openMap() {
-    if (this.state !== 'driving' && this.state !== 'paused') return;
+  /** @param {boolean} [seek] straight to the search box */
+  openMap(seek = false) {
+    if (!['driving', 'paused', 'foot', 'garage'].includes(this.state) || this._travelling) return;
     this._beforeMap = this.state;
     this.state = 'map';
     this.input.releaseAll();
     this.audio.horn(false);
     this._hornWas = false;
-    this.mapView.show();
+    this._whereAmI();
+    document.getElementById('map-count').textContent = this.play.summary;
+    this.mapView.show(seek);
   }
 
   closeMap() {
     if (this.state !== 'map') return;
     this.mapView.close();
-    this.state = this._beforeMap === 'paused' ? 'paused' : 'driving';
+    this.state = this._beforeMap;
     this.input.clearActions();
   }
 
   // ----------------------------------------------------------------- states
   toGarage(initial = false) {
-    this.abortRace(null);
+    this.play.abortRace(null);
+    this.play.closeResult();
+    if (this.state === 'map') this.mapView.close();
     this.state = 'garage';
-    this.mapView?.close();
-    this.input?.releaseAll();
-    document.getElementById('hud').classList.add('hidden');
-    document.getElementById('touch').classList.add('hidden');
-    document.getElementById('pause').classList.add('hidden');
-    this.menu?.show();
+    this.input.releaseAll();
+    this.onFoot.active = false;
+    this.onFoot.group.visible = false;
+    document.body.classList.remove('driving');
+    for (const id of ['hud', 'touch', 'pause', 'races']) document.getElementById(id).classList.add('hidden');
+    document.getElementById('rank').classList.remove('hidden');
+    this.play.skills.reset();
+    this.hud.clearBanners();
+    this._homeText();
+    this._repairCar();
+    this.menu.show();
     this._toShowroom();
-    this._showcaseAngle = this.vehicle.yaw;
+    this._showcaseAngle = this.city.festival.heading + 0.5;
     if (initial) this.rig.snapTo(this.vehicle);
     this.audio.horn(false);
   }
 
-  startDriving() {
+  /** @param {{at?:{x,z,name}, quiet?:boolean}} [o] where to, if not home */
+  async startDriving(o = {}) {
     this.audio.start();
     this.audio.resume();
+    this.radio.start();
     this.menu.hide();
+    document.body.classList.add('driving');
     document.getElementById('hud').classList.remove('hidden');
     if (this.input.hasTouch || IS_TOUCH) {
+      document.body.classList.add('touch');
       document.getElementById('touch').classList.remove('hidden');
       // phones only give us the full viewport once we ask, and only from a tap
       if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
       screen.orientation?.lock?.('landscape').catch(() => {});
     }
+    this.hud._size();
+    this.minimap.resize();
     this.state = 'driving';
     this.input.clearActions();
-
-    this._placeOnRoad(FESTIVAL.x, FESTIVAL.z, 0, this.coop?.gridSlot?.() ?? 0);
     this.rig.setMode('chase');
-    this.rig.snapTo(this.vehicle);
-    this.hud.showToast(`${this.vehicle.spec.name} · Keçiören'e hoş geldin`, 3.2);
+    if (o.quiet) return;
+    const h = this.profile.d.home;
+    const to = o.at || h || { x: FESTIVAL.x, z: FESTIVAL.z, name: FESTIVAL.name };
+    await this._travelTo(to.x, to.z, 0, to.name, this.coop?.gridSlot?.() ?? 0);
+    this.hud.showToast(o.at ? to.name : h ? 'Evindesin. M haritayı açar' : 'Festivale hoş geldin. M haritayı açar', 3.4);
   }
 
   /** Stands the car on the festival ground for the garage screen. */
@@ -1259,20 +1069,21 @@ class Game {
   }
 
   pause() {
-    if (this.state !== 'driving') return;
+    if (this.state !== 'driving' && this.state !== 'foot') return;
+    this._beforePause = this.state;
     this.state = 'paused';
     document.getElementById('pause').classList.remove('hidden');
     document.getElementById('pause-stats').innerHTML = `
-      <div><b>${(this.vehicle.distance / 1000).toFixed(2)} km</b>gidilen yol</div>
-      <div><b>${Math.round(this.vehicle.topSpeedSeen)} km/s</b>en yüksek hız</div>
-      <div><b>${this.skyEnv.clockText}</b>saat</div>
-      <div><b>${this._districtName()}</b>konum</div>`;
+      <div><b>${this.discovery.names.size}/${this.discovery.total}</b>keşfedilen sokak</div>
+      <div><b>${this.profile.d.boards.length}/${this.play.events.goats.length}</b>keçi panosu</div>
+      <div><b>${this.profile.starTotal}</b>yıldız</div>
+      <div><b>${Math.round(this.profile.d.km)} km</b>sürülen yol</div>`;
     this.audio.horn(false);
   }
 
   resume() {
     if (this.state !== 'paused') return;
-    this.state = 'driving';
+    this.state = this._beforePause || 'driving';
     document.getElementById('pause').classList.add('hidden');
     this.input.clearActions();
   }
@@ -1484,7 +1295,10 @@ class Game {
     }
     if (input.consume('pause')) {
       if (this.state === 'map') this.closeMap();
-      else if (this.state === 'driving') this.pause();
+      else if (!document.getElementById('races').classList.contains('hidden')) this.closeRaces();
+      else if (this.play.showing) this.play.closeResult();
+      else if (this.state === 'driving' || this.state === 'foot') this.pause();
+      else if (this.state === 'garage' && this.menu.page === 'garaj') this.menu.back();
       else if (this.state === 'paused') this.resume();
     }
     if (input.consume('garage')) {
@@ -1520,9 +1334,10 @@ class Game {
     }
     if (input.consume('races')) {
       const open = !document.getElementById('races').classList.contains('hidden');
-      open ? this.closeRaces?.() : this.openRaces?.();
+      if (open) this.closeRaces(); else this.openRaces();
     }
     if (input.consume('interact')) this._interact();
+    if (input.consume('radio')) this.hud.showToast(this.radio.next(), 2);
 
     if (this.state === 'foot') {
       if (input.consume('respawn')) {
@@ -1540,14 +1355,14 @@ class Game {
       return;
     }
 
-    if (input.consume('respawn')) {
+    if (input.consume('respawn') && !this.play.recover()) {
       this._repairCar();
       this._placeOnRoad(this.vehicle.position.x, this.vehicle.position.z, this.vehicle.yaw);
       this.rig.snapTo(this.vehicle);
       this.hud.showToast('Araç yola alındı ve onarıldı', 1.8);
     }
     if (input.consume('teleport')) {
-      this.abortRace();
+      this.play.abortRace();
       const p = SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
       this.audio.blip(880, 0.12, 0.07);
       this._travelTo(p.x, p.z, this.vehicle.yaw, p.name)
@@ -1671,7 +1486,7 @@ class Game {
         this.rig.addShake(this.vehicle.impact * 0.9 * this.shakeScale);
       }
       this._updateDamage(dt);
-      this._updateRace(dt);
+      this.play.update(dt);
       this.clockTime += dt;
     } else if (onFoot) {
       input.cameraYaw = this.rig.orbitYaw ?? this.rig.yaw;
@@ -1705,6 +1520,7 @@ class Game {
       this.network.updateLights(this.clockTime);
       this.traffic.update(dt, this.vehicle);
       this.teleferik.update(dt);
+      this.city.festival.update(dt, this.camera.position.x, this.camera.position.z);
       const focus = onFoot ? this.onFoot.position : this.vehicle.position;
       const v = this.vehicle.velocity;
       this.city.update(focus.x, focus.z, onFoot ? 0 : v.x, onFoot ? 0 : v.z, this.streamBudget, this.clockTime);
@@ -1732,23 +1548,21 @@ class Game {
 
     // ---- camera --------------------------------------------------------
     if (this.state === 'garage') {
-      // Slow turntable. The aim point sits below the car so it frames up in
-      // the top half of the screen, clear of the info card.
-      const t = this.clockTime * 0.15 + 2.2;
-      const r = 4.6 + this.vehicle.spec.length * 0.72;
-      this.camera.position.set(
-        this.vehicle.position.x + Math.sin(t) * r,
-        this.vehicle.position.y + 2.9 + Math.sin(t * 0.6) * 0.3,
-        this.vehicle.position.z + Math.cos(t) * r
-      );
-      // aim just under the car so it frames up clear of the info card
-      this.camera.lookAt(
-        this.vehicle.position.x,
-        this.vehicle.position.y - 0.30,
-        this.vehicle.position.z
-      );
-      this.camera.fov = 40;
-      this.camera.updateProjectionMatrix();
+      // a slow walk round it, the car kept clear of whatever is written
+      // over the picture: to the right of the title page, centred in the garage
+      const page = this.menu.page;
+      this._shift = damp(this._shift ?? 1, page === 'ana' ? 1 : 0, 4, dt);
+      const L = this.vehicle.spec.length;
+      const t = this.city.festival.heading + 0.75 + Math.sin(this.clockTime * 0.1) * 0.85;
+      const r = 3.3 + L * (1.02 + this._shift * 0.18);
+      const p = this.vehicle.position;
+      const c = this.camera;
+      c.position.set(p.x + Math.sin(t) * r, p.y + 1.25 + L * 0.06, p.z + Math.cos(t) * r);
+      const wide = Math.min(1, c.aspect / 1.6);
+      const off = this._shift * L * 0.42 * wide;
+      c.lookAt(p.x - Math.cos(t) * off, p.y + 0.62 + this.vehicle.spec.cabinHeight * 0.15 - (1 - this._shift) * 0.12, p.z + Math.sin(t) * off);
+      c.fov = c.aspect < 1 ? 66 : 42;
+      c.updateProjectionMatrix();
     } else if (onFoot) {
       // the camera trails behind whichever way the character is facing
       this.rig.orbitYaw = this.onFoot.yaw;
@@ -1774,14 +1588,16 @@ class Game {
       this._hornWas = false;
     }
 
+    this.radio.duck(paused || this.state === 'garage');
     this.coop?.update(dt);
     this._updatePrompt();
     if (driving || onFoot) this._updateNav(dt); else document.getElementById('nav')?.classList.add('hidden');
 
     // ---- ui ------------------------------------------------------------
     if (driving || onFoot || paused) {
-      const district = this._districtName();
-      this.hud.setDistrict(district);
+      this._whereAmI();
+      this._placeT = (this._placeT ?? 0) - dt;
+      if (this._placeT <= 0) { this._placeT = 0.2; this.hud.setPlace(this._streetName() || 'Keçiören', this._districtName()); }
       this.hud.update(dt, this.vehicle, {
         clock: this.skyEnv.clockText,
         fps: this.fps,
@@ -1789,43 +1605,18 @@ class Game {
         msDraw: this.msDraw,
         calls: this.renderer.info.render.calls
       });
-      this.minimap.draw(this.vehicle, this.traffic, district, this.waypoint, this.coop?.peers);
-      this._updateWaypointHud();
+      if (this.state !== 'map') this.minimap.draw(dt, this);
+      this._arrive();
     }
   }
 
-  /** Bearing and distance to the marked destination. */
-  _updateWaypointHud() {
-    // during a race the marker belongs to the gate the race is aiming at,
-    // and arriving at it is the race's business, not the waypoint's
-    if (!this.waypoint || this.race) return;
-    const v = this.vehicle;
-    const dx = this.waypoint.x - v.position.x;
-    const dz = this.waypoint.z - v.position.z;
-    const dist = Math.hypot(dx, dz);
-
-    // arrive: clear the marker once you are on top of it
-    if (dist < 22) {
-      this.setWaypoint(null);
-      this.hud.showToast('Hedefe vardın', 2.2);
-      this.audio.blip(980, 0.16, 0.08);
-      return;
-    }
-
-    const sinY = Math.sin(v.yaw);
-    const cosY = Math.cos(v.yaw);
-    const fwd = dx * sinY + dz * cosY;
-    const right = -dx * cosY + dz * sinY;
-    const deg = (Math.atan2(right, fwd) * 180) / Math.PI;
-
-    const arrow = document.querySelector('#waypoint svg');
-    if (arrow) arrow.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-    const label = document.getElementById('wp-dist');
-    if (label) {
-      label.textContent = dist >= 1000
-        ? `${(dist / 1000).toFixed(2)} km`
-        : `${Math.round(dist)} m`;
-    }
+  /** Clears the marker once you are on top of it. */
+  _arrive() {
+    const w = this.waypoint;
+    if (!w || Math.hypot(w.x - this.me.x, w.z - this.me.z) > 24) return;
+    this.setWaypoint(null);
+    this.hud.showToast(w.name ? `Vardın: ${w.name}` : 'Vardın', 2.2);
+    this.audio.blip(980, 0.16, 0.08);
   }
 
   /** Rubber and smoke from the driven wheels. */
@@ -1882,7 +1673,7 @@ class Game {
 
     // player lights
     const main = on && this.mainBeam;
-    const target = on ? (main ? 30 : 17) : 0;
+    const target = on ? (main ? 110 : 62) : 0;
     for (const beam of this.headBeams) {
       beam.intensity = damp(beam.intensity, target, 7, dt);
       beam.visible = beam.intensity > 0.05;

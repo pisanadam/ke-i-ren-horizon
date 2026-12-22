@@ -1,181 +1,163 @@
 import { clamp } from '../util/math.js';
+import { drawBadge, COLOURS } from './icons.js';
 
 /**
- * Corner minimap. Reads the baked street plan and overlays the car, traffic,
- * landmarks and whatever destination the player has marked on the big map.
+ * The corner map. It turns with the car, so the street you want is on the
+ * side of the map it is on in front of you, and it sees further the faster
+ * you go.
  */
 export class MiniMap {
   constructor(plan) {
     this.plan = plan;
     this.canvas = document.getElementById('minimap');
     this.ctx = this.canvas.getContext('2d');
-    this.zoom = 0.42;                 // pixels per metre
-    this.label = document.getElementById('map-label');
-
-    this.canvas.style.pointerEvents = 'auto';
+    this.zoom = 0.7;                  // css pixels per metre
+    this.scale = 1;                   // what the wheel does to that
+    this._wait = 0;
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
     this.canvas.addEventListener('wheel', (e) => {
-      this.zoom = clamp(this.zoom * (e.deltaY > 0 ? 0.88 : 1.14), 0.12, 1.6);
+      this.scale = clamp(this.scale * (e.deltaY > 0 ? 0.88 : 1.14), 0.3, 2.4);
       e.preventDefault();
     }, { passive: false });
   }
 
-  draw(vehicle, traffic, districtName, waypoint, peers = null) {
+  resize() {
+    const r = this.canvas.getBoundingClientRect();
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.w = r.width || 236;
+    this.h = r.height || 190;
+    this.canvas.width = Math.round(this.w * this.dpr);
+    this.canvas.height = Math.round(this.h * this.dpr);
+  }
+
+  /** @param {object} g the game */
+  draw(dt, g) {
+    // thirty pictures a second are plenty for something this small
+    this._wait -= dt;
+    if (this._wait > 0) return;
+    this._wait = 1 / 32;
+
+    const me = g.me;
     const ctx = this.ctx;
-    const W = this.canvas.width;
-    const H = this.canvas.height;
-    const px = vehicle.position.x;
-    const pz = vehicle.position.z;
-    const zoom = this.zoom;
+    const { w: W, h: H } = this;
+    const want = clamp(0.82 - me.speed * 0.0125, 0.36, 0.82) * this.scale;
+    this.zoom += (want - this.zoom) * 0.06;
+    const k = this.zoom;
+    // the car sits below the middle: what is ahead matters more
+    const ox = W / 2;
+    const oy = H * 0.66;
+    const turn = me.yaw + Math.PI;
+    const cos = Math.cos(turn);
+    const sin = Math.sin(turn);
 
-    ctx.save();
-    ctx.clearRect(0, 0, W, H);
-    ctx.beginPath();
-    ctx.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2);
-    ctx.clip();
-
-    ctx.fillStyle = '#0b1017';
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#101d21';
     ctx.fillRect(0, 0, W, H);
-
-    // baked plan, centred on the car
-    const drawScale = zoom * (this.plan.world / this.plan.tile);
     ctx.save();
-    ctx.translate(W / 2, H / 2);
-    ctx.scale(drawScale, drawScale);
-    const centre = this.plan.toTile(px, pz);
-    ctx.translate(-centre.x, -centre.y);
-    ctx.drawImage(this.plan.canvas, 0, 0);
+    ctx.translate(ox, oy);
+    ctx.rotate(turn);
+    const reach = (Math.hypot(W, H) * 0.62) / k;
+    this.plan.draw(ctx, me.x, me.z, k, { x: reach, z: reach }, this.dpr, 3);
+    ctx.scale(k, k);
+    ctx.translate(-me.x, -me.z);
+    const line = g.race?.course?.line || g.route?.points;
+    if (line?.length > 1) {
+      ctx.beginPath();
+      line.forEach((q, i) => (i ? ctx.lineTo(q.x, q.z) : ctx.moveTo(q.x, q.z)));
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#0c1f16';
+      ctx.lineWidth = 6.6 / k;
+      ctx.stroke();
+      ctx.strokeStyle = g.race ? COLOURS.festival : COLOURS.hedef;
+      ctx.lineWidth = 3.8 / k;
+      ctx.stroke();
+    }
     ctx.restore();
 
-    const toScreen = (x, z) => ({
-      x: W / 2 + (x - px) * zoom,
-      y: H / 2 + (z - pz) * zoom
-    });
+    const at = (x, z) => {
+      const dx = (x - me.x) * k;
+      const dy = (z - me.z) * k;
+      return [ox + dx * cos - dy * sin, oy + dx * sin + dy * cos];
+    };
+    /** Pins a point to the frame when it is off the map. */
+    const pin = (x, z, pad) => {
+      const [px, py] = at(x, z);
+      const dx = px - ox;
+      const dy = py - oy;
+      const t = Math.min(1, dx > 0 ? (W - pad - ox) / dx : dx < 0 ? (pad - ox) / dx : 9, dy > 0 ? (H - pad - oy) / dy : dy < 0 ? (pad - oy) / dy : 9);
+      return [ox + dx * t, oy + dy * t, t < 1];
+    };
 
-    // landmarks
-    ctx.font = '700 8.5px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    for (const l of this.plan.landmarks) {
-      const p = toScreen(l.x, l.z);
-      if (p.x < -30 || p.x > W + 30 || p.y < -30 || p.y > H + 30) continue;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 3.4, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffb347';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      if (zoom > 0.3) {
-        ctx.fillStyle = 'rgba(255,220,180,0.92)';
-        ctx.fillText(l.name.split(' ')[0], p.x, p.y - 6);
-      }
+    ctx.fillStyle = '#7fb7b4';
+    g.traffic.forEachActive((a) => {
+      const [x, y] = at(a.x, a.z);
+      if (x > 0 && x < W && y > 0 && y < H) ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+    });
+    for (const m of g.markers()) {
+      if (g.race && m.kind !== 'ev') continue;
+      const [x, y] = at(m.x, m.z);
+      if (x > 6 && x < W - 6 && y > 6 && y < H - 6) drawBadge(ctx, m.kind, x, y, 8.5, { done: m.done });
+      else if (m.big) { const p = pin(m.x, m.z, 11); drawBadge(ctx, m.kind, p[0], p[1], 8.5, { dim: true }); }
     }
-
-    // traffic
-    ctx.fillStyle = '#7fd4ff';
-    traffic.forEachActive((a) => {
-      const p = toScreen(a.x, a.z);
-      if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) return;
-      ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
-    });
+    for (const r of g.rivals?.cars ?? []) {
+      const [x, y] = at(r.x, r.z);
+      if (x < 2 || x > W - 2 || y < 2 || y > H - 2) continue;
+      ctx.beginPath();
+      ctx.arc(x, y, 3.6, 0, 7);
+      ctx.fillStyle = COLOURS.yaris;
+      ctx.fill();
+    }
 
     /**
-     * The people you are playing with.
-     *
-     * Drawn last of the overlays and never dropped when they leave the disc —
-     * a friend is pinned to the rim in the direction they are in, because
-     * "which way is he?" is the whole reason to look.
+     * The people you are playing with. Never dropped when they leave the
+     * map: a friend is pinned to the rim in the direction they are in,
+     * because "which way?" is the whole reason to look.
      */
-    if (peers && peers.size) {
-      const R = W / 2 - 9;
-      ctx.font = '700 8.5px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      for (const p of peers.values()) {
-        if (p.mapX === null) continue;
-        const s = toScreen(p.mapX, p.mapZ);
-        let dx = s.x - W / 2;
-        let dy = s.y - H / 2;
-        const d = Math.hypot(dx, dy);
-        const off = d > R;
-        if (off && d > 0) { dx = (dx / d) * R; dy = (dy / d) * R; }
-        const cx2 = W / 2 + dx;
-        const cy2 = H / 2 + dy;
-        const tint = peerColour(p);
-
-        ctx.beginPath();
-        ctx.arc(cx2, cy2, off ? 3.4 : 4.4, 0, Math.PI * 2);
-        ctx.fillStyle = tint;
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(6,12,20,0.85)';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        if (off) {
-          // a little spike outwards, so it reads as "over there" not "here"
-          const a = Math.atan2(dy, dx);
-          ctx.beginPath();
-          ctx.moveTo(cx2 + Math.cos(a) * 8, cy2 + Math.sin(a) * 8);
-          ctx.lineTo(cx2 + Math.cos(a + 2.5) * 4.6, cy2 + Math.sin(a + 2.5) * 4.6);
-          ctx.lineTo(cx2 + Math.cos(a - 2.5) * 4.6, cy2 + Math.sin(a - 2.5) * 4.6);
-          ctx.closePath();
-          ctx.fillStyle = tint;
-          ctx.fill();
-        } else if (zoom > 0.22) {
-          const name = (p.name || '').slice(0, 10);
-          ctx.fillStyle = 'rgba(6,12,20,0.75)';
-          const w = ctx.measureText(name).width + 6;
-          ctx.fillRect(cx2 - w / 2, cy2 - 16, w, 10);
-          ctx.fillStyle = tint;
-          ctx.fillText(name, cx2, cy2 - 8);
-        }
-      }
+    ctx.font = "600 11px 'TG Condensed', sans-serif";
+    ctx.textAlign = 'center';
+    for (const p of g.coop?.peers?.values?.() ?? []) {
+      if (p.mapX === null) continue;
+      const [x, y, off] = pin(p.mapX, p.mapZ, 8);
+      ctx.beginPath();
+      ctx.arc(x, y, off ? 3.4 : 4.6, 0, 7);
+      ctx.fillStyle = peerColour(p);
+      ctx.fill();
+      ctx.strokeStyle = '#14110f';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      if (!off) ctx.fillText((p.name || '').slice(0, 10), x, y - 8);
     }
 
-    // marked destination, clamped to the rim when it is off the map
-    if (waypoint) {
-      const p = toScreen(waypoint.x, waypoint.z);
-      const R = W / 2 - 10;
-      let dx = p.x - W / 2;
-      let dy = p.y - H / 2;
-      const d = Math.hypot(dx, dy);
-      const off = d > R;
-      if (off) { dx = (dx / d) * R; dy = (dy / d) * R; }
-      drawFlag(ctx, W / 2 + dx, H / 2 + dy, off);
+    const aim = g.race ? g.race.gate : g.waypoint;
+    if (aim) {
+      const p = pin(aim.x, aim.z, 12);
+      drawBadge(ctx, g.race ? 'yaris' : 'hedef', p[0], p[1], 9.5, { done: true });
     }
 
-    // player arrow
-    ctx.save();
-    ctx.translate(W / 2, H / 2);
-    ctx.rotate(-vehicle.yaw + Math.PI);
     ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(5.5, 7);
-    ctx.lineTo(0, 4);
-    ctx.lineTo(-5.5, 7);
+    ctx.moveTo(ox, oy - 10); ctx.lineTo(ox + 7, oy + 8); ctx.lineTo(ox, oy + 4); ctx.lineTo(ox - 7, oy + 8);
     ctx.closePath();
-    ctx.fillStyle = '#ff8a3d';
-    ctx.strokeStyle = '#1b1005';
-    ctx.lineWidth = 1.2;
+    ctx.fillStyle = '#f7f1e5';
+    ctx.strokeStyle = '#14110f';
+    ctx.lineWidth = 1.6;
     ctx.fill();
     ctx.stroke();
-    ctx.restore();
-    ctx.restore();
 
-    // frame + compass
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(140,180,255,0.22)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.font = '700 10px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(200,220,255,0.6)';
-    ctx.fillText('K', W / 2, 14);
-    ctx.restore();
-
-    if (districtName && this.label) {
-      this.label.innerHTML = `${districtName} · <span>${Math.round(px)}, ${Math.round(pz)}</span>`;
-    }
+    // which way is north
+    const nx = Math.sin(turn);
+    const ny = -Math.cos(turn);
+    const t = Math.min((nx > 0 ? W - 11 - ox : ox - 11) / Math.max(0.01, Math.abs(nx)), (ny > 0 ? H - 11 - oy : oy - 11) / Math.max(0.01, Math.abs(ny)));
+    ctx.font = "600 13px 'TG Condensed', sans-serif";
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = 'rgba(16,29,33,.9)';
+    ctx.lineWidth = 3;
+    const X = ox + nx * t;
+    const Y = oy + ny * t;
+    ctx.strokeText('K', X, Y);
+    ctx.fillStyle = '#f5a81c';
+    ctx.fillText('K', X, Y);
+    ctx.textBaseline = 'alphabetic';
   }
 }
 
@@ -192,20 +174,4 @@ export function peerColour(peer) {
   }
   const hue = (Math.abs(peer.id | 0) * 47) % 360;
   return `hsl(${hue}, 82%, 62%)`;
-}
-
-export function drawFlag(ctx, x, y, hollow = false) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(x, y, 5, 0, Math.PI * 2);
-  ctx.fillStyle = hollow ? 'rgba(92,224,138,0.45)' : '#5ce08a';
-  ctx.fill();
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = '#0d2b18';
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(x, y, 1.8, 0, Math.PI * 2);
-  ctx.fillStyle = '#0d2b18';
-  ctx.fill();
-  ctx.restore();
 }

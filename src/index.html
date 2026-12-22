@@ -3,149 +3,131 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#070b12" />
+  <meta name="theme-color" content="#14110f" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Ankara Sürüş — 3D Serbest Araba Oyunu</title>
-  <meta name="description" content="Ankara'da geçen 3D serbest sürüş oyunu. Keçiören'den Kızılay'a, Anıtkabir'den Sincan'a, çalışan metrosu ve trafiğiyle bütün şehir." />
+  <title>Keçiören: Tam Gaz</title>
+  <meta name="description" content="Gerçek Keçiören haritasında açık dünya yarış oyunu: gerçek sokaklar, mahalleler, tepeler ve kapı numaraları." />
 </head>
 <body>
   <canvas id="scene"></canvas>
 
   <!-- ============ YÜKLEME ============ -->
-  <div id="loading" class="screen">
-    <div class="loader-box">
-      <div class="brand">
-        <span class="brand-k">ANKARA</span>
-        <span class="brand-s">SÜRÜŞ</span>
-      </div>
-      <div class="bar"><i id="load-bar"></i></div>
-      <p id="load-text">Ankara haritası oluşturuluyor…</p>
-    </div>
+  <div id="loading">
+    <div class="lockup"><svg class="horns" viewBox="-5.5 -5.5 11 11" aria-hidden="true"><path d="M0 5V-4M-4.5-4H4.5V2H2.2V-1.2M-4.5-4V2H-2.2V-1.2"/></svg><span>KEÇİÖREN</span><b>TAM GAZ</b></div>
+    <div class="bar"><i id="load-bar"></i></div>
+    <p id="load-text">Sokaklar çiziliyor…</p>
+    <p class="credit">Harita verisi © OpenStreetMap katkıcıları (ODbL)</p>
   </div>
 
-  <!-- ============ GARAJ / ANA MENÜ ============ -->
-  <div id="menu" class="screen hidden">
-    <div class="menu-head">
-      <div class="brand small">
-        <span class="brand-k">ANKARA</span>
-        <span class="brand-s">SÜRÜŞ</span>
-      </div>
-      <p class="tagline">Keçiören'den Çankaya'ya, Sincan'dan Esenboğa'ya · 3D Ankara haritası</p>
-    </div>
+  <!-- ============ ANA MENÜ ============ -->
+  <div id="menu" class="over hidden">
+    <div class="lockup"><svg class="horns" viewBox="-5.5 -5.5 11 11" aria-hidden="true"><path d="M0 5V-4M-4.5-4H4.5V2H2.2V-1.2M-4.5-4V2H-2.2V-1.2"/></svg><span>KEÇİÖREN</span><b>TAM GAZ</b></div>
+    <nav>
+      <button id="btn-drive" class="go"><b>SÜR</b><span id="drive-from">Festivalden başla</span></button>
+      <button id="btn-find"><b>SOKAĞINI BUL</b></button>
+      <button id="btn-menu-races"><b>YARIŞLAR</b></button>
+      <button id="btn-cars"><b>GARAJ</b></button>
+      <button id="btn-menu-map"><b>HARİTA</b></button>
+      <button id="btn-menu-settings"><b>AYARLAR</b></button>
+    </nav>
+    <p class="credit">Harita © OpenStreetMap katkıcıları (ODbL) · Yükseklik: SRTM / Terrarium</p>
+    <div class="menu-car"><small id="menu-car-class"></small><b id="menu-car-name"></b></div>
+  </div>
 
-    <div class="garage">
-      <button class="arrow" id="car-prev" aria-label="Önceki araç">‹</button>
-      <div class="car-stage">
-        <div class="car-title">
-          <h2 id="car-name">—</h2>
-          <span id="car-class" class="chip">—</span>
-        </div>
-        <div class="stats">
-          <div class="stat"><label>Hız</label><div class="meter"><i id="st-speed"></i></div></div>
-          <div class="stat"><label>Hızlanma</label><div class="meter"><i id="st-accel"></i></div></div>
-          <div class="stat"><label>Yol Tutuş</label><div class="meter"><i id="st-grip"></i></div></div>
-          <div class="stat"><label>Fren</label><div class="meter"><i id="st-brake"></i></div></div>
-        </div>
-        <p id="car-desc" class="desc">—</p>
-        <div class="colors" id="color-row"></div>
-
-        <button id="btn-mods" class="ghost-btn small mods-toggle">MODİFİYE ▾</button>
-        <div id="mod-panel" class="hidden">
-          <div class="settings-tabs" id="mod-tabs">
-            <button class="tab on" data-group="performans">Performans</button>
-            <button class="tab" data-group="şasi">Şasi</button>
-            <button class="tab" data-group="görünüm">Görünüm</button>
-          </div>
-          <div class="settings-grid" id="mod-grid"></div>
-          <button id="mod-reset" class="ghost-btn small">STOK HÂLE DÖN</button>
-        </div>
-      </div>
-      <button class="arrow" id="car-next" aria-label="Sonraki araç">›</button>
-    </div>
-
-    <div class="menu-foot">
-      <button id="btn-drive" class="primary">SÜRMEYE BAŞLA</button>
-      <div class="hints">
-        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> sür</span>
-        <span><kbd>Boşluk</kbd> el freni</span>
-        <span><kbd>C</kbd> kamera</span>
-        <span><kbd>H</kbd> klakson</span>
-        <span><kbd>R</kbd> aracı düzelt</span>
-        <span><kbd>T</kbd> gece / gündüz</span>
-        <span><kbd>M</kbd> harita</span>
-        <span><kbd>E</kbd> in / bin</span>
-        <span><kbd>Shift</kbd> koş</span>
+  <!-- ============ GARAJ ============ -->
+  <div id="garage" class="over hidden">
+    <div class="garage-head">
+      <small id="car-class">—</small>
+      <h2 id="car-name">—</h2>
+      <p id="car-desc">—</p>
+      <div class="garage-act">
+        <button id="btn-pick" class="go"><b>BUNU SÜR</b><span id="pick-note"></span></button>
+        <button id="btn-garage-back" class="ghost-btn">GERİ</button>
       </div>
     </div>
+    <aside class="garage-side">
+      <div class="pi"><b id="car-pi">0</b><small>GÜÇ PUANI</small></div>
+      <div class="stats">
+        <div class="stat"><label>Hız</label><div class="meter"><i id="st-speed"></i></div></div>
+        <div class="stat"><label>Hızlanma</label><div class="meter"><i id="st-accel"></i></div></div>
+        <div class="stat"><label>Yol tutuş</label><div class="meter"><i id="st-grip"></i></div></div>
+        <div class="stat"><label>Fren</label><div class="meter"><i id="st-brake"></i></div></div>
+      </div>
+      <div class="settings-tabs" id="mod-tabs">
+        <button class="tab on" data-group="boya">Boya</button>
+        <button class="tab" data-group="performans">Performans</button>
+        <button class="tab" data-group="şasi">Şasi</button>
+        <button class="tab" data-group="görünüm">Görünüm</button>
+      </div>
+      <div class="colors" id="color-row"></div>
+      <div class="settings-grid" id="mod-grid"></div>
+      <button id="mod-reset" class="ghost-btn small">STOK HÂLE DÖN</button>
+    </aside>
+    <button class="arrow prev" id="car-prev" aria-label="Önceki araç">‹</button>
+    <button class="arrow next" id="car-next" aria-label="Sonraki araç">›</button>
+    <div id="car-strip"></div>
+  </div>
+
+  <!-- ============ SEVİYE VE PARA ============ -->
+  <div id="rank" class="hidden">
+    <div class="lvl"><b id="rank-level">1</b></div>
+    <div class="rank-text"><div class="xp"><i id="rank-xp"></i></div><b id="rank-money">0 ₺</b></div>
   </div>
 
   <!-- ============ OYUN ARAYÜZÜ ============ -->
   <div id="hud" class="hidden">
-    <div class="hud-top">
-      <div class="pill" id="district">Ankara</div>
-      <div class="pill" id="clock">08:30</div>
-      <div class="pill ghost" id="perf">60 fps</div>
-      <div class="pill" id="coop-badge"></div>
-    </div>
-
     <div class="hud-corner">
-      <button id="btn-settings" class="corner-btn" title="Ayarlar (O)" aria-label="Ayarlar">⚙</button>
-      <button id="btn-fullscreen" class="corner-btn" title="Tam ekran (F)" aria-label="Tam ekran">⛶</button>
+      <span id="coop-badge"></span>
+      <span id="clock">16:30</span>
+      <button id="btn-settings" class="corner-btn" title="Ayarlar (O)" aria-label="Ayarlar"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6"/></svg></button>
+      <button id="btn-fullscreen" class="corner-btn" title="Tam ekran (F)" aria-label="Tam ekran"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
     </div>
+    <div id="perf" class="hidden"></div>
 
     <div class="hud-left">
-      <canvas id="minimap" width="230" height="230"></canvas>
-      <div class="map-label" id="map-label">Ankara · <span id="coord">0, 0</span></div>
+      <canvas id="minimap"></canvas>
+      <div class="plate" id="plate"><b id="plate-street">—</b><small id="plate-area">—</small></div>
     </div>
 
     <div class="hud-right">
-      <canvas id="gauge" width="260" height="260"></canvas>
-      <div class="gear-box">
+      <div class="dial">
         <span id="gear">1</span>
-        <small id="kmh">0 <i>km/s</i></small>
+        <b id="speed">0</b>
+        <i id="unit">km/s</i>
       </div>
+      <canvas id="gauge"></canvas>
+      <div class="hull" id="hull"><i></i></div>
     </div>
 
-    <!-- yönlendirme -->
-    <div id="nav" class="hidden">
-      <b id="nav-arrow">↑</b>
-      <div class="nav-text">
-        <b id="nav-dist">0 m</b>
-        <span id="nav-step">düz devam et</span>
+    <div class="hud-mid">
+      <div id="nav" class="hidden">
+        <b id="nav-arrow">↑</b>
+        <div><b id="nav-dist">0 m</b><span id="nav-step">düz devam et</span></div>
       </div>
-    </div>
-
-    <!-- işaretlenen hedefin yönü ve uzaklığı -->
-    <div id="waypoint" class="hidden">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 L20 21 L12 16 L4 21 Z" /></svg>
-      <b id="wp-dist">0 m</b>
+      <div id="zone" class="hidden">
+        <small id="zone-name"></small>
+        <b id="zone-value"></b>
+        <div class="stars" id="zone-stars"><i></i><i></i><i></i></div>
+        <div class="zone-bar"><i id="zone-bar"></i></div>
+      </div>
+      <div id="skill" class="hidden">
+        <div class="skill-top"><b id="skill-pot">0</b><em id="skill-mult">×1</em></div>
+        <div class="skill-fuse"><i id="skill-fuse"></i></div>
+        <div id="skill-tricks"></div>
+      </div>
     </div>
 
     <!-- yarış paneli -->
     <div id="race-hud" class="hidden">
-      <div class="race-head">
-        <b id="race-title">Yarış</b>
-        <span id="race-next"></span>
-      </div>
-      <div class="race-row">
-        <b id="race-time">0:00.0</b>
-        <span class="race-cp" id="race-cp">0/0</span>
-        <span class="race-delta" id="race-delta"></span>
-        <span class="race-dist" id="race-dist"></span>
-      </div>
-      <div class="race-rivals hidden" id="race-rivals"></div>
+      <div class="race-pos"><b id="race-pos">1</b><small id="race-of">/6</small></div>
+      <div class="race-nums"><b id="race-time">0:00.0</b><span id="race-cp">0/0</span></div>
+      <ol id="race-board"></ol>
     </div>
-
-    <!-- geri sayım ve sonuç -->
     <div id="race-count" class="hidden"><b>3</b></div>
-    <div id="race-result" class="hidden"></div>
 
-    <div class="hud-bottom">
-      <div class="tips" id="tips"></div>
-    </div>
-
+    <div id="banner"></div>
     <div id="prompt" class="hidden"></div>
     <div id="toast"></div>
 
@@ -166,21 +148,21 @@
       </div>
 
       <div id="touch-buttons">
-        <button class="tbtn" data-hold="handbrake" title="El freni">✋</button>
-        <button class="tbtn" data-tap="horn" title="Klakson">🔊</button>
-        <button class="tbtn" data-tap="camera" title="Kamera">🎥</button>
-        <button class="tbtn" data-tap="map" title="Harita">🗺</button>
-        <button class="tbtn" data-tap="interact" title="İn / bin">🚪</button>
-        <button class="tbtn" data-tap="pause" title="Duraklat">⏸</button>
+        <button class="tbtn" data-hold="handbrake" title="El freni"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5M12 15.500v.5"/></svg></button>
+        <button class="tbtn" data-tap="horn" title="Klakson"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l6 5V5L8 10zM17 9q2 3 0 6"/></svg></button>
+        <button class="tbtn" data-tap="camera" title="Kamera"><svg viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 11l6-3v8l-6-3"/></svg></button>
+        <button class="tbtn" data-tap="map" title="Harita"><svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/></svg></button>
+        <button class="tbtn" data-tap="interact" title="İn / bin"><svg viewBox="0 0 24 24"><path d="M6 21V3h12v18M3 21h18M14 12h1"/></svg></button>
+        <button class="tbtn" data-tap="pause" title="Duraklat"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
       </div>
     </div>
   </div>
 
   <!-- ============ CO-OP ============ -->
   <div id="coop" class="screen hidden">
-    <div class="settings-box coop-box">
-      <h2>Ortak dünya</h2>
-      <p class="coop-hint" id="coop-hint"></p>
+    <div class="sheet">
+      <h2>Çevrim içi</h2>
+      <p class="sheet-note" id="coop-hint"></p>
 
       <div class="coop-code hidden">
         <input id="coop-input" inputmode="numeric" maxlength="6" placeholder="000000"
@@ -232,23 +214,32 @@
 
   <!-- ============ YARIŞLAR ============ -->
   <div id="races" class="screen hidden">
-    <div class="settings-box races-box">
+    <div class="sheet wide">
       <h2>Yarışlar</h2>
-      <p class="coop-hint">
-        Kapılardan sırayla geç. Saat geri sayım bitince başlar, son kapıda durur.
-        Hedef süreyi tutturursan altın.
-      </p>
-      <ul class="race-list" id="race-list"></ul>
+      <p class="sheet-note">Hepsi gerçek Keçiören sokaklarında. Kapılardan geç, sona ilk varan ol.</p>
+      <div id="race-list"></div>
       <div class="settings-actions">
-        <button id="races-quit" class="ghost-btn small hidden">YARIŞI BIRAK</button>
+        <button id="races-quit" class="ghost-btn hidden">YARIŞI BIRAK</button>
         <button id="races-close" class="primary">KAPAT</button>
       </div>
     </div>
   </div>
 
+  <!-- ============ YARIŞ SONUCU ============ -->
+  <div id="race-result" class="hidden">
+    <small id="rr-name"></small>
+    <h2 id="rr-place"></h2>
+    <ol id="rr-board"></ol>
+    <p id="rr-prize"></p>
+    <div class="settings-actions">
+      <button id="rr-again" class="ghost-btn">TEKRAR</button>
+      <button id="rr-next" class="primary">DEVAM</button>
+    </div>
+  </div>
+
   <!-- ============ AYARLAR ============ -->
   <div id="settings" class="screen hidden">
-    <div class="settings-box">
+    <div class="sheet wide">
       <h2>Ayarlar</h2>
       <div class="settings-tabs">
         <button class="tab on" data-tab="video">Görüntü</button>
@@ -269,23 +260,30 @@
 
   <!-- ============ HARİTA ============ -->
   <div id="mapview" class="hidden">
-    <div class="map-head">
-      <h2>Ankara Haritası</h2>
-      <div class="map-actions">
-        <button id="map-centre" class="ghost-btn small">ARACIMA GİT</button>
-        <button id="map-clear" class="ghost-btn small">HEDEFİ SİL</button>
-        <button id="map-close" class="ghost-btn small close">KAPAT ✕</button>
-      </div>
-    </div>
     <canvas id="mapcanvas"></canvas>
-    <p id="map-info" class="map-hint">Hedef koymak için haritaya dokun</p>
+    <div class="map-top">
+      <div class="map-find">
+        <input id="map-search" type="search" placeholder="Mahalle, sokak ya da “Yavuz Sokak 5”" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Mahalle, sokak ya da yer ara" />
+        <div id="map-results" class="hidden"></div>
+      </div>
+      <button id="map-close" class="ghost-btn">KAPAT</button>
+    </div>
+    <div class="map-side">
+      <button id="map-in" aria-label="Yakınlaş">+</button>
+      <button id="map-out" aria-label="Uzaklaş">−</button>
+      <button id="map-centre" aria-label="Bana git" title="Bana git"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></button>
+      <button id="map-all" aria-label="Bütün ilçe" title="Bütün ilçe"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    </div>
+    <div id="map-card" class="hidden"></div>
+    <p class="map-credit">© OpenStreetMap katkıcıları (ODbL) · Yükseklik: SRTM / Terrarium</p>
+    <p class="map-count" id="map-count"></p>
   </div>
 
   <!-- ============ METRO ============ -->
   <div id="metro" class="screen hidden">
-    <div class="settings-box metro-box">
+    <div class="sheet">
       <h2><i class="m-logo">M</i> M4 Keçiören Metrosu</h2>
-      <p class="coop-hint">Hangi istasyona gidiyorsun?</p>
+      <p class="sheet-note">Hangi istasyona gidiyorsun?</p>
       <div id="metro-list"></div>
       <div class="settings-actions">
         <button id="metro-close" class="ghost-btn">VAZGEÇ</button>
@@ -298,33 +296,35 @@
 
   <!-- ============ DURAKLAT ============ -->
   <div id="pause" class="screen hidden">
-    <div class="pause-box">
-      <h2>Duraklatıldı</h2>
+    <div class="sheet pause-sheet">
+      <h2>Mola</h2>
       <div class="pause-stats" id="pause-stats"></div>
-      <button id="btn-resume" class="primary">DEVAM ET</button>
-      <button id="btn-pause-settings" class="ghost-btn">AYARLAR</button>
-      <button id="btn-races" class="ghost-btn">YARIŞLAR</button>
-      <button id="btn-coop" class="ghost-btn">CO-OP</button>
-      <button id="btn-garage" class="ghost-btn">GARAJA DÖN</button>
+      <div class="pause-nav">
+        <button id="btn-resume" class="primary">DEVAM ET</button>
+        <button id="btn-map" class="ghost-btn">HARİTA</button>
+        <button id="btn-races" class="ghost-btn">YARIŞLAR</button>
+        <button id="btn-home" class="ghost-btn">EVE GİT</button>
+        <button id="btn-pause-settings" class="ghost-btn">AYARLAR</button>
+        <button id="btn-coop" class="ghost-btn">ÇEVRİM İÇİ</button>
+        <button id="btn-garage" class="ghost-btn">MENÜYE DÖN</button>
+      </div>
       <div class="keymap">
-        <div><kbd>W</kbd> / <kbd>↑</kbd><span>Gaz</span></div>
-        <div><kbd>S</kbd> / <kbd>↓</kbd><span>Fren &amp; geri</span></div>
-        <div><kbd>A</kbd> <kbd>D</kbd><span>Direksiyon</span></div>
-        <div><kbd>Boşluk</kbd><span>El freni (drift)</span></div>
-        <div><kbd>C</kbd><span>Kamera değiştir</span></div>
+        <div><kbd>W</kbd><kbd>S</kbd><span>Gaz, fren ve geri</span></div>
+        <div><kbd>A</kbd><kbd>D</kbd><span>Direksiyon</span></div>
+        <div><kbd>Boşluk</kbd><span>El freni</span></div>
+        <div><kbd>E</kbd><span>Yarışa gir, in, bin, metro</span></div>
+        <div><kbd>M</kbd><span>Harita</span></div>
+        <div><kbd>Y</kbd><span>Yarışlar</span></div>
+        <div><kbd>C</kbd><span>Kamera</span></div>
+        <div><kbd>R</kbd><span>Aracı düzelt</span></div>
+        <div><kbd>B</kbd><span>Radyo</span></div>
         <div><kbd>V</kbd><span>Farlar</span></div>
         <div><kbd>H</kbd><span>Klakson</span></div>
-        <div><kbd>R</kbd><span>Aracı düzelt</span></div>
         <div><kbd>T</kbd><span>Saati ilerlet</span></div>
-        <div><kbd>N</kbd><span>Rastgele nokta</span></div>
-        <div><kbd>E</kbd><span>Araçtan in / bin, metroya bin</span></div>
+        <div><kbd>N</kbd><span>Rastgele mahalle</span></div>
         <div><kbd>Shift</kbd><span>Yayayken koş</span></div>
-        <div><kbd>O</kbd><span>Ayarlar</span></div>
         <div><kbd>F</kbd><span>Tam ekran</span></div>
-        <div><kbd>Y</kbd><span>Yarışlar</span></div>
-        <div><kbd>M</kbd><span>Harita</span></div>
-        <div><kbd>G</kbd><span>Garaj</span></div>
-        <div><kbd>Esc</kbd><span>Duraklat</span></div>
+        <div><kbd>G</kbd><span>Menü</span></div>
       </div>
     </div>
   </div>

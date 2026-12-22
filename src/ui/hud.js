@@ -1,211 +1,222 @@
 import { clamp, lerp } from '../util/math.js';
+import { drawBadge } from './icons.js';
 
-const TAU = Math.PI * 2;
-const START = Math.PI * 0.75;   // needle sweep start (lower-left)
-const SWEEP = Math.PI * 1.5;    // 270 degrees of dial
+const nf = new Intl.NumberFormat('tr-TR');
+export const money = (n) => `${nf.format(Math.round(n))} ₺`;
 
-/** Analogue speedometer + rev ring drawn on a 2D canvas. */
+/** Sets text only when it changed: the browser lays the page out for less. */
+function put(el, text) {
+  if (el.__t === text) return;
+  el.__t = text;
+  el.textContent = text;
+}
+
+/** Everything written over the picture while you drive. */
 export class Hud {
   constructor() {
-    this.canvas = document.getElementById('gauge');
-    this.ctx = this.canvas.getContext('2d');
-    this.district = document.getElementById('district');
-    this.clock = document.getElementById('clock');
-    this.perf = document.getElementById('perf');
-    this.gear = document.getElementById('gear');
-    this.kmh = document.getElementById('kmh');
-    this.coord = document.getElementById('coord');
-    this.tips = document.getElementById('tips');
-    this.toast = document.getElementById('toast');
-
-    this._needle = 0;
+    const $ = (id) => document.getElementById(id);
+    this.gauge = $('gauge');
+    this.ctx = this.gauge.getContext('2d');
+    this.el = {
+      speed: $('speed'), unit: $('unit'), gear: $('gear'), hull: $('hull'), clock: $('clock'), perf: $('perf'), street: $('plate-street'),
+      area: $('plate-area'), plate: $('plate'), toast: $('toast'), banner: $('banner'),
+      skill: $('skill'), pot: $('skill-pot'), mult: $('skill-mult'), fuse: $('skill-fuse'), tricks: $('skill-tricks'),
+      zone: $('zone'), zoneName: $('zone-name'), zoneValue: $('zone-value'), zoneStars: [...$('zone-stars').children], zoneBar: $('zone-bar'),
+      rank: $('rank'), level: $('rank-level'), xp: $('rank-xp'), money: $('rank-money')
+    };
     this._rev = 0;
+    this._speed = 0;
     this._toastTimer = 0;
-    this._dpr = Math.min(2, window.devicePixelRatio || 1);
-    this._resize();
-    window.addEventListener('resize', () => this._resize());
-
-    this.tips.textContent =
-      'C kamera · Boşluk el freni · H klakson · R düzelt · T saat · N ışınlan · Y yarış · M harita · G garaj';
+    this._queue = [];
+    this._cash = null;
+    this.mph = false;
+    this._size();
+    window.addEventListener('resize', () => this._size());
   }
 
-  _resize() {
-    const rect = this.canvas.getBoundingClientRect();
-    const w = rect.width || 260;
-    const h = rect.height || 260;
-    this.canvas.width = Math.round(w * this._dpr);
-    this.canvas.height = Math.round(h * this._dpr);
-    this._w = w;
-    this._h = h;
+  _size() {
+    const r = this.gauge.getBoundingClientRect();
+    this._dpr = Math.min(2, window.devicePixelRatio || 1);
+    this._w = r.width || 300;
+    this._h = r.height || 30;
+    this.gauge.width = Math.round(this._w * this._dpr);
+    this.gauge.height = Math.round(this._h * this._dpr);
   }
 
   showToast(text, seconds = 2.4) {
-    this.toast.textContent = text;
-    this.toast.classList.add('show');
+    this.el.toast.textContent = text;
+    this.el.toast.classList.add('show');
     this._toastTimer = seconds;
   }
 
-  setDistrict(name) {
-    if (this.district.textContent !== name) this.district.textContent = name;
+  /** The enamel plate. */
+  setPlace(street, area) {
+    const e = this.el;
+    if (e.street.__t !== street) {
+      put(e.street, street);
+      e.plate.classList.remove('new');
+      void e.plate.offsetWidth;
+      e.plate.classList.add('new');
+    }
+    put(e.area, area);
   }
 
-  update(dt, vehicle, info) {
-    if (this._toastTimer > 0) {
-      this._toastTimer -= dt;
-      if (this._toastTimer <= 0) this.toast.classList.remove('show');
-    }
-
-    const speed = Math.abs(vehicle.speedKmh);
-    this._needle = lerp(this._needle, speed, 1 - Math.exp(-12 * dt));
-    this._rev = lerp(this._rev, vehicle.rpm, 1 - Math.exp(-14 * dt));
-
-    this.gear.textContent = vehicle.gear === -1 ? 'R' : String(vehicle.gear);
-    this.kmh.innerHTML = `${Math.round(speed)} <i>km/s</i>`;
-    this.clock.textContent = info.clock;
-    // fps alone does not tell you which half of the frame is the problem
-    this.perf.textContent = info.msDraw
-      ? `${info.fps} fps · oyun ${info.msUpdate.toFixed(1)} ms · çizim ${info.msDraw.toFixed(1)} ms · ${info.calls} çağrı`
-      : `${info.fps} fps`;
-    this.coord.textContent = `${Math.round(vehicle.position.x)}, ${Math.round(vehicle.position.z)}`;
-
-    this._draw(vehicle, speed);
+  setRank(profile) {
+    const e = this.el;
+    put(e.level, String(profile.level));
+    e.xp.style.width = `${Math.round(profile.progress * 100)}%`;
+    this._cashTo = profile.money;
+    if (this._cash === null) { this._cash = profile.money; put(e.money, money(this._cash)); }
   }
 
-  _draw(vehicle, speed) {
-    const ctx = this.ctx;
-    const dpr = this._dpr;
-    const w = this._w;
-    const h = this._h;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+  // ------------------------------------------------------------- the banner
+  /**
+   * @param {{kind?:string, small:string, big:string, note?:string, stars?:number, level?:boolean, secs?:number}} b
+   */
+  banner(b) {
+    this._queue.push(b);
+    if (!this._ban) this._nextBanner();
+  }
 
-    const cx = w / 2;
-    const cy = h / 2;
-    const R = Math.min(w, h) / 2 - 6;
-    const maxKmh = Math.ceil((vehicle.spec.topSpeed * 3.6 * 1.12) / 20) * 20;
+  _nextBanner() {
+    const b = this._queue.shift();
+    if (!b) return;
+    const d = document.createElement('div');
+    d.className = `ban${b.level ? ' level' : ''}`;
+    if (b.kind) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 152;
+      drawBadge(c.getContext('2d'), b.kind, 76, 76, 70, { done: !!b.done });
+      d.append(c);
+    }
+    const t = document.createElement('div');
+    const s = document.createElement('small');
+    s.textContent = b.small;
+    const h = document.createElement('b');
+    h.textContent = b.big;
+    t.append(s, h);
+    if (b.stars !== undefined) {
+      const w = document.createElement('div');
+      w.className = 'stars';
+      for (let i = 0; i < 3; i++) { const k = document.createElement('i'); if (i < b.stars) k.className = 'on'; w.append(k); }
+      t.append(w);
+    }
+    if (b.note) { const p = document.createElement('p'); p.textContent = b.note; t.append(p); }
+    d.append(t);
+    this.el.banner.append(d);
+    this._ban = { d, t: b.secs ?? 2.9 };
+  }
 
-    // outer ring
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, START, START + SWEEP);
-    ctx.lineWidth = 10;
-    ctx.strokeStyle = 'rgba(14, 20, 32, 0.72)';
-    ctx.stroke();
+  clearBanners() {
+    this._queue.length = 0;
+    this._ban?.d.remove();
+    this._ban = null;
+  }
 
-    // Damage, in the gap at the bottom of the dial the sweep leaves empty.
-    // It fills from the left and turns from amber to red as the shell goes.
-    const dmg = clamp(vehicle.damage ?? 0, 0, 1);
-    const gap0 = START + SWEEP - TAU;      // where the sweep ends, wrapped round
-    const gap1 = START;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, gap0, gap1);
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = 'rgba(14, 20, 32, 0.72)';
-    ctx.stroke();
-    if (dmg > 0.015) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, gap0, gap0 + (gap1 - gap0) * dmg);
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = dmg > 0.62 ? '#ff3d2e' : (dmg > 0.3 ? '#ff9a3d' : '#ffd05a');
-      if (dmg > 0.62) {
-        // a wreck in waiting should be hard to miss
-        ctx.shadowColor = 'rgba(255,61,46,0.85)';
-        ctx.shadowBlur = 8 + Math.sin(this._rev * 0.01) * 4;
-      }
-      ctx.lineCap = 'round';
-      ctx.stroke();
-      ctx.lineCap = 'butt';
-      ctx.shadowBlur = 0;
+  // -------------------------------------------------------------- the chain
+  setSkill(sk) {
+    const e = this.el;
+    if (this._skillHold > 0) return;
+    e.skill.classList.toggle('hidden', !sk.active);
+    e.skill.classList.remove('won', 'lost');
+    if (!sk.active) { if (e.tricks.firstChild) e.tricks.innerHTML = ''; return; }
+    put(e.pot, nf.format(Math.round(sk.pot + (sk.live?.[1] ?? 0))));
+    put(e.mult, `×${sk.mult.toLocaleString('tr-TR')}`);
+    e.fuse.style.transform = `scaleX(${sk.live ? 1 : sk.fuse.toFixed(3)})`;
+    const live = sk.live ? `${sk.live[0]} ${nf.format(Math.round(sk.live[1]))}` : '';
+    let l = e.tricks.querySelector('.live');
+    if (live && !l) { l = document.createElement('div'); l.className = 'live'; e.tricks.prepend(l); }
+    if (l) { if (live) put(l, live); else l.remove(); }
+  }
 
-      ctx.font = `700 ${Math.round(R * 0.085)}px Inter, system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = dmg > 0.62 ? 'rgba(255,120,105,0.95)' : 'rgba(214,196,160,0.78)';
-      ctx.fillText('HASAR', cx, cy + R - 15);
+  trick(label, points) {
+    const e = this.el;
+    this._skillHold = 0;
+    const d = document.createElement('div');
+    d.textContent = `${label} +${nf.format(points)}`;
+    const l = e.tricks.querySelector('.live');
+    if (l) l.after(d); else e.tricks.prepend(d);
+    while (e.tricks.children.length > 4) e.tricks.lastChild.remove();
+  }
+
+  /** The chain ends: paid out, or gone. */
+  endSkill(won, total) {
+    const e = this.el;
+    e.skill.classList.remove('hidden');
+    e.skill.classList.add(won ? 'won' : 'lost');
+    put(e.pot, won ? `+${nf.format(total)}` : nf.format(total));
+    put(e.mult, won ? '' : 'GİTTİ');
+    e.fuse.style.transform = 'scaleX(0)';
+    e.tricks.innerHTML = '';
+    this._skillHold = 1.3;
+  }
+
+  /** The panel for a speed or drift stretch; null puts it away. */
+  setZone(a, unit) {
+    const e = this.el;
+    e.zone.classList.toggle('hidden', !a);
+    if (!a) return;
+    put(e.zoneName, a.e.name);
+    put(e.zoneValue, `${nf.format(Math.round(a.value || 0))} ${unit}`);
+    e.zoneStars.forEach((s, i) => s.classList.toggle('on', i < (a.stars || 0)));
+    e.zoneBar.style.width = `${Math.round((a.part || 0) * 100)}%`;
+  }
+
+  // -------------------------------------------------------------- every frame
+  update(dt, v, info) {
+    const e = this.el;
+    if (this._toastTimer > 0 && (this._toastTimer -= dt) <= 0) e.toast.classList.remove('show');
+    if (this._skillHold > 0) this._skillHold -= dt;
+    if (this._ban && (this._ban.t -= dt * (this._queue.length ? 1.6 : 1)) <= 0) {
+      const { d } = this._ban;
+      this._ban = null;
+      d.classList.add('out');
+      setTimeout(() => d.remove(), 320);
+      this._nextBanner();
+    }
+    if (this._cashTo !== undefined && this._cash !== this._cashTo) {
+      const gap = this._cashTo - this._cash;
+      this._cash = Math.abs(gap) < 4 ? this._cashTo : this._cash + gap * Math.min(1, dt * 7);
+      put(e.money, money(this._cash));
     }
 
-    // rev ring
-    const revT = clamp((this._rev - 800) / 6400, 0, 1);
-    ctx.beginPath();
-    ctx.arc(cx, cy, R, START, START + SWEEP * revT);
-    ctx.lineWidth = 5;
-    const revGrad = ctx.createLinearGradient(0, 0, w, h);
-    revGrad.addColorStop(0, '#34d3ff');
-    revGrad.addColorStop(0.65, '#ffb03d');
-    revGrad.addColorStop(1, '#ff3d3d');
-    ctx.strokeStyle = revGrad;
-    ctx.stroke();
-
-    // speed arc
-    const spT = clamp(speed / maxKmh, 0, 1);
-    ctx.beginPath();
-    ctx.arc(cx, cy, R - 10, START, START + SWEEP * spT);
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = spT > 0.88 ? '#ff5a4a' : '#ff8a3d';
-    ctx.lineCap = 'round';
-    ctx.stroke();
-    ctx.lineCap = 'butt';
-
-    // Ticks. The interval has to follow the range or a dial that reads to
-    // 2200 km/h ends up with a hundred labels stacked on top of each other.
-    const majorEvery = [20, 40, 100, 200, 250, 500]
-      .find((n) => maxKmh / n <= 11) ?? 1000;
-    ctx.font = `600 ${Math.round(R * 0.10)}px Inter, system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (let v = 0; v <= maxKmh; v += majorEvery / 2) {
-      const t = v / maxKmh;
-      const a = START + SWEEP * t;
-      const major = v % majorEvery === 0;
-      const r0 = R - (major ? 20 : 16);
-      const r1 = R - 14;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
-      ctx.lineWidth = major ? 2.2 : 1;
-      ctx.strokeStyle = major ? 'rgba(235,242,255,0.82)' : 'rgba(180,196,220,0.4)';
-      ctx.stroke();
-      if (major) {
-        const rt = R - 32;
-        ctx.fillStyle = 'rgba(200,214,235,0.75)';
-        ctx.fillText(String(v), cx + Math.cos(a) * rt, cy + Math.sin(a) * rt);
-      }
+    const kmh = Math.abs(v.speedKmh);
+    this._speed = lerp(this._speed, kmh, 1 - Math.exp(-14 * dt));
+    this._rev = lerp(this._rev, v.rpm, 1 - Math.exp(-16 * dt));
+    const rev = clamp((this._rev - 700) / 6500, 0, 1);
+    put(e.speed, String(Math.round(this._speed * (this.mph ? 0.6214 : 1))));
+    put(e.unit, this.mph ? 'mph' : 'km/s');
+    put(e.gear, v.gear === -1 ? 'R' : String(v.gear));
+    e.gear.classList.toggle('hot', rev > 0.93);
+    const hurt = clamp(v.damage || 0, 0, 1);
+    e.hull.classList.toggle('on', hurt > 0.04);
+    e.hull.firstElementChild.style.width = `${Math.round(hurt * 100)}%`;
+    put(e.clock, info.clock);
+    if (!e.perf.classList.contains('hidden')) {
+      put(e.perf, `${info.fps} fps · oyun ${info.msUpdate.toFixed(1)} ms · çizim ${info.msDraw.toFixed(1)} ms · ${info.calls} çağrı`);
     }
+    this._revs(rev);
+  }
 
-    // needle
-    const na = START + SWEEP * clamp(this._needle / maxKmh, 0, 1);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(na);
-    ctx.beginPath();
-    ctx.moveTo(-R * 0.10, 0);
-    ctx.lineTo(R - 16, -2.2);
-    ctx.lineTo(R - 16, 2.2);
-    ctx.closePath();
-    ctx.fillStyle = '#ff5a3d';
-    ctx.shadowColor = 'rgba(255,90,61,0.7)';
-    ctx.shadowBlur = 10;
-    ctx.fill();
-    ctx.restore();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, 6, 0, TAU);
-    ctx.fillStyle = '#e9eef8';
-    ctx.fill();
-
-    // status pips
-    const pipY = cy + R * 0.62;
-    const pips = [
-      { on: !vehicle.onRoad, colour: '#c9a227', label: 'TOPRAK' },
-      { on: vehicle.slip > 0.35, colour: '#ff5a4a', label: 'KAYMA' }
-    ];
-    ctx.font = `700 ${Math.round(R * 0.085)}px Inter, system-ui, sans-serif`;
-    pips.forEach((p, i) => {
-      if (!p.on) return;
-      const px = cx + (i === 0 ? -R * 0.34 : R * 0.34);
-      ctx.fillStyle = p.colour;
-      ctx.globalAlpha = 0.9;
-      ctx.fillText(p.label, px, pipY);
-      ctx.globalAlpha = 1;
-    });
+  /** The rev counter: a run of leaning bars that climb. */
+  _revs(rev) {
+    const g = this.ctx;
+    const n = 30;
+    const lit = Math.round(rev * n);
+    if (lit === this._lit) return;
+    this._lit = lit;
+    g.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
+    g.clearRect(0, 0, this._w, this._h);
+    const w = this._w - 8;
+    const s = w / n;
+    for (let i = 0; i < n; i++) {
+      const h = this._h * (0.42 + 0.58 * (i / n) ** 1.3);
+      const x = i * s + 1;
+      g.beginPath();
+      g.moveTo(x, this._h); g.lineTo(x + h * 0.22, this._h - h); g.lineTo(x + h * 0.22 + s * 0.68, this._h - h); g.lineTo(x + s * 0.68, this._h);
+      g.closePath();
+      g.fillStyle = i < lit ? (i > n * 0.86 ? '#ff4a5f' : i > n * 0.66 ? '#f5a81c' : '#f7f1e5') : 'rgba(20,17,15,0.5)';
+      g.fill();
+    }
   }
 }

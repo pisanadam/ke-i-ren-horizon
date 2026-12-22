@@ -130,7 +130,7 @@ const DEFS = [
   {
     tab: 'video', key: 'fps', label: 'FPS göstergesi', live: true,
     values: [{ v: 1, t: 'Açık' }, { v: 0, t: 'Kapalı' }],
-    def: () => 1
+    def: () => 0
   },
   {
     tab: 'video', key: 'trees', label: 'Ağaç yoğunluğu', reload: true,
@@ -140,11 +140,18 @@ const DEFS = [
 
   // -------------------------------------------------------------------- ses
   { tab: 'ses', key: 'volMaster', label: 'Ana ses', live: true, slider: [0, 1], def: () => 0.7 },
+  { tab: 'ses', key: 'volMusic', label: 'Radyo', live: true, slider: [0, 1], def: () => 0.55 },
   { tab: 'ses', key: 'volEngine', label: 'Motor', live: true, slider: [0, 1], def: () => 1 },
   { tab: 'ses', key: 'volAmbient', label: 'Çevre sesi', live: true, slider: [0, 1], def: () => 1 },
   { tab: 'ses', key: 'volTyres', label: 'Lastik ve fren', live: true, slider: [0, 1], def: () => 1 },
 
   // ------------------------------------------------------------------ oyun
+  {
+    tab: 'oyun', key: 'free', label: 'Her şey açık', live: true,
+    values: [{ v: 0, t: 'Hayır' }, { v: 1, t: 'Evet' }],
+    def: () => 0,
+    note: 'Bütün araçlar ve bütün yarışlar baştan açık olur. Seviye ve para yine birikir.'
+  },
   {
     tab: 'oyun', key: 'traffic', label: 'Trafik yoğunluğu', live: true,
     values: [{ v: 0, t: 'Yok' }, { v: 0.5, t: 'Az' }, { v: 1, t: 'Normal' }, { v: 1.5, t: 'Yoğun' }],
@@ -427,7 +434,13 @@ export class Settings {
     this._showHardware();
     g.clockScale = v.clockSpeed;
     g.shakeScale = v.camShake;
-    g.useMph = !!v.units;
+    if (g.hud) g.hud.mph = !!v.units;
+    g.radio?.setLevel(v.volMusic);
+    if (g.profile && g.profile.free !== !!v.free) {
+      g.profile.free = !!v.free;
+      g.profile._say('change');
+      if (g.menu?.visible) { g.menu._strip(); g.menu.render(); }
+    }
 
     // Turning wrecking off while you are watching your own car burn should
     // give it back rather than make you sit out the rest of the countdown.
