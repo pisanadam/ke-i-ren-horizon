@@ -1,0 +1,1 @@
+{"required":true,"package":"rec.mixin","compatibilityLevel":"JAVA_21","client":["Timer","Mc","Srv","Snd","Cam","Blit","Gr","Mouse","Skin"],"injectors":{"defaultRequire":1}}

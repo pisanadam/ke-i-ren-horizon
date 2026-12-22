@@ -1,0 +1,1 @@
+package rec; public class Clock { public static long currentTimeMillis(){ return Rec.time(System.currentTimeMillis()); } public static long nanoTime(){ return Rec.active? Rec.nb+(long)(Rec.fr()*Rec.FD*1e6):System.nanoTime(); } }

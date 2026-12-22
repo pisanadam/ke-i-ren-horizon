@@ -1,0 +1,33 @@
+from common import *
+T='tactical_arsenal:'
+def g(n,l,gun,mobs,ev,x=582.5,m=SV,extra=()): sc(n,l,BASE+[m,"effect give @s resistance 60 4 true"]+CL+hold(T+gun)+[tp(x,71,950.5,90)]+list(extra)+mobs,"0 look 90 0;"+ev)
+sc("intro",120,BASE+[CR]+CL+hold(T+"ak47")+[tp(573.5,71,948.5,180)],INTRO)
+sc("poz",70,BASE+[CR]+CL+hold(T+"m4a4")+[f"item replace entity @s armor.head with {T}cs_helmet",f"item replace entity @s armor.chest with {T}cs_kevlar",tp(573.5,71,950.5,0)],ORBIT)
+sc("menu",150,BASE+[CR]+hold(T+"ak47")+[tp(573,71,950,90)],f"0 inv 1 tactical_arsenal;0 mouse {slot(0,0)} 0;12 mouse {slot(5,0)} 12;34 mouse {slot(8,1)} 14;58 mouse {slot(1,2)} 16;84 mouse {slot(7,2)} 14;106 mouse {slot(2,3)} 16;128 mouse {slot(6,4)} 14;149 inv 0")
+R=lambda n:crowd(n,566,574,945,956)
+g("glock",80,"glock",R(4),"4 track any;"+taps(14,78,5))
+g("deagle",80,"desert_eagle",R(4),"4 track any;"+taps(14,78,10))
+g("elite",80,"elite",R(5),"4 track any;"+taps(12,78,4))
+g("elite3",70,"elite",R(5),"0 camrel 2.4 1.6 2.2 -4 1 -1 0;4 track any;1 camrel 2.2 1.6 -2 -4 1 1 66;"+taps(10,68,4))
+g("p90",90,"p90",R(10),"4 track any;12 key attack 1;86 key attack 0")
+g("ak",110,"ak47",R(9),"4 track any;12 key attack 1;66 key attack 0")
+g("ak3",80,"ak47",R(10),"0 camrel 2.6 1.7 1.8 -6 1 -1 0;4 track any;1 camrel 2.4 1.8 -2 -6 1 1 76;8 key attack 1;70 key attack 0")
+g("head",60,"ak47",[mob(572,948,ai=0),mob(572,950.5,ai=0),mob(572,953,ai=0)],"0 aimh .9;2 track any;"+taps(16,56,12),x=580.5)
+g("reload",110,"ak47",[],"6 key attack 1;30 key attack 0;36 click key.tactical_arsenal.reload")
+g("awp",130,"awp",[mob(552,950.5,ai=0)],"4 track any;24 key use 1;27 key use 0;58 key use 1;61 key use 0;92 key attack 1;95 key attack 0",x=594.5)
+g("awp2",120,"awp",[mob(556,z,ai=0) for z in (946,950.5,955)],"2 track any;8 key use 1;11 key use 0;30 key attack 1;33 key attack 0;78 key attack 1;81 key attack 0",x=590.5)
+g("pompa",90,"xm1014",crowd(8,570,576,946,955),"3 track any;"+taps(12,88,8),x=581.5)
+g("negev",120,"negev",crowd(20,560,574,943,958),"3 track any;8 key attack 1;112 key attack 0",x=584.5)
+g("negev3",90,"negev",crowd(20,562,575,943,958),"0 camrel 3 2 2.2 -6 .8 -1 0;3 track any;1 camrel 2.4 1.8 -2.6 -6 .8 1 80;6 key attack 1;84 key attack 0",x=584.5)
+g("duvar",80,"ak47",[mob(569.6,950.5,ai=0)],"0 track any;0 cam 575 72.6 958.5 573 71.9 950 0;1 cam 572 72.6 957.5 572 71.9 950 70;22 key attack 1;44 key attack 0",x=577.5,extra=["fill 571 71 949 571 73 951 oak_planks"])
+K="weapon:1"
+for k in ("knife","karambit","butterfly"): g(k,70,k,[mob(576.5,949.5+i*.8,ai=1) for i in range(3)],"14 track any;"+taps(26,68,9),x=580.5)
+g("zirh",80,"m4a4",[],ORBIT.replace('0 look 0 0;','')+f";12 cmd item replace entity @s armor.head with {T}cs_helmet;30 cmd item replace entity @s armor.chest with {T}cs_kevlar;1 look 0 0",m=CR)
+def team(t,l,n,x,yaw): return [mob(x+(i%2)*1.5,946+i*2.2,t=f"{T}team_{t}_tier_{l}",yaw=yaw) for i in range(n)]
+sc("yumurta",60,BASE+[CR]+CL+hold(T+"team_player_tier_3_spawn_egg 8")+[tp(576.5,71,950.5,90)],"0 look 90 30;12 use;18 look 72 30 5;26 use;32 look 108 30 5;40 use")
+sc("mavi",110,BASE+[SV]+CL+hold(T+"m4a4")+[tp(584.5,71,950.5,90)]+team("player",3,4,580,90)+crowd(14,558,566,943,957),"0 camrel 5 3 3 -6 0.6 0 0;1 camrel 5 3.2 -3 -6 .6 0 100;6 track husk;22 key attack 1;80 key attack 0",8)
+sc("kirmizi",100,BASE+[SV,"effect give @s resistance 60 2 true"]+CL+hold(T+"m4a1_silencer")+[f"item replace entity @s armor.head with {T}cs_helmet",f"item replace entity @s armor.chest with {T}cs_kevlar",tp(588.5,71,950.5,90)]+team("natural",2,3,566,-90),"0 look 90 0;4 track any;34 key attack 1;90 key attack 0",4)
+W1=[f"fill {x} 71 {z} {x} 72 {z+2} sandstone" for x,z in ((569,946),(568,952),(579,946),(580,952))]
+sc("savas",150,BASE+[SV,"gamemode spectator @s"]+CL+hold("air")+[tp(574,76,962,180,20)]+W1+team("natural",3,5,563,-90)+team("player",3,5,583,90),"0 hud 0;0 cam 574 75.5 964 574 71.5 950 0;1 cam 566 74 960 577 72 949 70;72 cam 583 73.6 958 570 71.8 949 75",6)
+sc("outro",130,BASE+["time set 11900",CR]+CL+hold(T+"ak47")+[f"item replace entity @s armor.head with {T}cs_helmet",f"item replace entity @s armor.chest with {T}cs_kevlar",tp(573.5,71,946.5,0)],"0 hud 0;0 look 0 0;0 cam 573.5 76 964 573.5 92 930 0;1 cam 573.5 90 982 573.5 97 930 115")
+out([("COUNTER","orange_concrete"),("CRAFT","light_blue_concrete")])

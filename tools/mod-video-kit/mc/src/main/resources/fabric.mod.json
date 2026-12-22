@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"rec","version":"1","environment":"client","entrypoints":{"client":["rec.Rec"]},"accessWidener":"rec.accesswidener","mixins":["rec.mixins.json"],"depends":{"minecraft":"*"}}

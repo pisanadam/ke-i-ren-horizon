@@ -1,0 +1,1 @@
+package rec.mixin; import org.spongepowered.asm.mixin.*; import org.spongepowered.asm.mixin.injection.*; import org.spongepowered.asm.mixin.injection.callback.*; import rec.Rec; @Mixin(net.minecraft.server.MinecraftServer.class) public class Srv { @Inject(method="tickServer",at=@At("HEAD")) private void a(java.util.function.BooleanSupplier b,CallbackInfo c){Rec.serverTick();} }

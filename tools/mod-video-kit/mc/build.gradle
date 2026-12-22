@@ -1,0 +1,12 @@
+plugins { id 'fabric-loom' version '1.15.5' }
+version='1'; group='rec'
+repositories { flatDir { dirs 'libs' } }
+dependencies {
+  minecraft 'com.mojang:minecraft:1.21.11'
+  mappings loom.officialMojangMappings()
+  modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+  modImplementation 'net.fabricmc.fabric-api:fabric-api:0.141.7+1.21.11'
+  (findProperty('mod')?:'moryesilmod').split(',').each{ modImplementation files(it=='moryesilmod'?'libs/moryesilmod-3.05.jar':'../libm/'+it+'.jar') }
+}
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+loom { accessWidenerPath = file('src/main/resources/rec.accesswidener'); runs { client { runDir=findProperty('rd')?:'run'; vmArgs '-Xmx5G','-Drecfps='+(findProperty('fps')?:'30'); programArgs '--username','MC_masajcisi','--width',(findProperty('w')?:'1920').toString(),'--height',(findProperty('h')?:'1080').toString() } } }

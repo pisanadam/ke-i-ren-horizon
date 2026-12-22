@@ -1,0 +1,1 @@
+package rec.mixin; import org.spongepowered.asm.mixin.*; import org.spongepowered.asm.mixin.injection.*; import org.spongepowered.asm.mixin.injection.callback.*; import rec.Rec; @Mixin(targets="net.minecraft.client.DeltaTracker$Timer") public class Timer { @ModifyVariable(method="advanceTime",at=@At("HEAD"),argsOnly=true) private long r$t(long ms){ return Rec.time(ms);} }
