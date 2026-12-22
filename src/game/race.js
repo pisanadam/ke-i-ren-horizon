@@ -72,6 +72,7 @@ export class RaceGates {
     this.group.visible = false;
     scene.add(this.group);
     const tex = flagTexture();
+    const tex2 = flagTexture(true);
     this.pair = [1, 0.45].map((a) => {
       const g = new THREE.Group();
       const cloth = new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.3, opacity: 1, side: THREE.DoubleSide, fog: false });
@@ -80,7 +81,9 @@ export class RaceGates {
       const p = geo.attributes.position;
       for (let i = 0; i < p.count; i++) p.setZ(i, Math.sin((p.getY(i) / H + 0.5) * 2.2) * 0.4);
       const l = new THREE.Mesh(geo, cloth);
-      const r = new THREE.Mesh(geo, cloth);
+      const other = cloth.clone();
+      other.map = tex2;
+      const r = new THREE.Mesh(geo, other);
       l.position.y = r.position.y = H / 2;
       const glow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({
         map: chevronTexture(), color: new THREE.Color(2.4, 1.25, 0.2), transparent: true, opacity: a, depthWrite: false,
@@ -120,7 +123,7 @@ export class RaceGates {
   }
 }
 
-function flagTexture() {
+function flagTexture(turned = false) {
   const c = document.createElement('canvas');
   c.width = 96; c.height = 384;
   const g = c.getContext('2d');
@@ -137,6 +140,8 @@ function flagTexture() {
   g.fillStyle = '#14110f';
   for (let i = 0; i < 12; i++) { g.beginPath(); g.moveTo(i * 16 - 8, 60); g.lineTo(i * 16, 74); g.lineTo(i * 16 + 8, 60); g.fill(); }
   g.fillRect(0, 0, 7, 384);
+  // the flag across the road is this one seen from behind: write it backwards
+  if (turned) { g.translate(100, 0); g.scale(-1, 1); }
   g.translate(50, 320);
   g.rotate(-Math.PI / 2);
   g.font = "800 italic 58px 'TG Condensed', Impact, sans-serif";
